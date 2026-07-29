@@ -8,8 +8,7 @@
     "start": "node dist/server.js",
     "build": "tsup --config tsup.config.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --test --import tsx test/*.test.ts",
-    "test:opencode-smoke": "node --import tsx test/opencode-headless.smoke.ts"
+    "test": "node --test --import tsx test/*.test.ts"
   },
   "dependencies": {
     "@fastify/cors": "^11.0.1",
@@ -17,7 +16,6 @@
     "@opencode-ai/sdk": "1.18.9",
     "@snowmountain/contracts": "workspace:*",
     "fastify": "^5.3.3",
-    "opencode-ai": "1.18.9",
     "zod": "^3.25.67"
   },
   "devDependencies": {

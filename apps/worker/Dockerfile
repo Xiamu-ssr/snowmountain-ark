@@ -7,7 +7,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY packages/contracts ./packages/contracts
 COPY apps/api ./apps/api
 COPY apps/worker ./apps/worker
-RUN pnpm install --frozen-lockfile && pnpm --filter @snowmountain/worker build
+RUN pnpm --filter @snowmountain/worker... install --frozen-lockfile && pnpm --filter @snowmountain/worker build
 
 FROM node:24-alpine
 WORKDIR /app
