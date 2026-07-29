@@ -13,6 +13,7 @@ intent:
     - 被中断的副作用不会在重启后静默重放。
     - Session 只保存 agentId；每次 Interaction 解析 Agent 当前版本，历史实际版本写入事件。
     - Session 创建时保存完整 Environment 快照；Environment 后续修改只影响新 Session。
+    - 长对话按 Runtime 上下文预算自动 compact，摘要、覆盖游标和降级状态写入追加事件流。
   nonGoals:
     - 在没有显式重试的情况下重建被中断的模型或 Tool Call。
 knowledge:
@@ -41,6 +42,7 @@ contract:
     - { id: no-silent-replay, assertion: 重启时仍在运行的 Job 必须转为失败，不得自动重放。 }
     - { id: agent-reference-only, assertion: Session 不固定 Agent Version；当前版本由 Agent 资源统一选择。 }
     - { id: environment-snapshot, assertion: Session 固定创建时的 Environment 内容，运行时不得混用模板的后续修订。 }
+    - { id: compact-is-session-state, assertion: compact 摘要属于 Session 事件，不得覆盖显式长期 Memory。 }
 implementation:
   code:
     - apps/api/src/queue.ts
@@ -48,10 +50,11 @@ implementation:
     - apps/api/src/harness.ts
   notes:
     - 当前持久队列与事件存储由 SQLite WAL 实现。
-    - 数据模型仍兼容历史 waiting_approval 事件；当前调试模式自动放行 approval policy，不进入该状态。
+    - 当前调试模式自动放行 approval policy，不进入 waiting_approval 状态。
 verification:
   tests:
     - apps/api/test/api.test.ts
+    - apps/api/test/harness.test.ts
   assertions:
     - { id: queue-restart, assertion: 启动前已持久化的排队 Interaction 会在重启后继续处理。 }
     - { id: workspace-restart, assertion: API 进程重启后，Session 仍能读取同一 Workspace 文件。 }

@@ -287,6 +287,52 @@ test("publishes administrator-managed models and Runtime profiles to Agent creat
   }
 });
 
+test("proxies OpenCode model traffic without exposing the provider credential to the sidecar", async () => {
+  const root = await mkdtemp(join(tmpdir(), "snowmountain-opencode-proxy-"));
+  let upstreamAuthorization = "";
+  const upstream = createServer((request, response) => {
+    upstreamAuthorization = String(request.headers.authorization ?? "");
+    request.resume();
+    request.on("end", () => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "proxied" }, finish_reason: "stop" }] }));
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    upstream.once("error", reject);
+    upstream.listen(0, "127.0.0.1", resolve);
+  });
+  const address = upstream.address();
+  if (!address || typeof address === "string") throw new Error("upstream did not bind");
+  const app = await buildApp({ databasePath: join(root, "test.db"), dataDir: root, seed: true, opencodeProxyToken: "sidecar-only-token" });
+  try {
+    const endpoint = await app.inject({
+      method: "POST",
+      url: "/v1/admin/model-endpoints",
+      payload: {
+        name: "Proxy test", provider: "openai-compatible", baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: "provider-secret",
+        models: [{ name: "proxy-model", displayName: "Proxy Model" }]
+      }
+    });
+    assert.equal(endpoint.statusCode, 201, endpoint.body);
+    const denied = await app.inject({ method: "POST", url: "/internal/opencode/v1/chat/completions", payload: { model: "proxy-model", messages: [] } });
+    assert.equal(denied.statusCode, 401);
+    const proxied = await app.inject({
+      method: "POST",
+      url: "/internal/opencode/v1/chat/completions",
+      headers: { authorization: "Bearer sidecar-only-token" },
+      payload: { model: "proxy-model", messages: [{ role: "user", content: "hello" }] }
+    });
+    assert.equal(proxied.statusCode, 200, proxied.body);
+    assert.equal(upstreamAuthorization, "Bearer provider-secret");
+    assert.equal(proxied.json().choices[0].message.content, "proxied");
+  } finally {
+    await app.close();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("recovers in-flight Sessions after a control-plane restart", async () => {
   const root = await mkdtemp(join(tmpdir(), "snowmountain-recovery-"));
   const databasePath = join(root, "test.db");

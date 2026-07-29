@@ -40,13 +40,14 @@ import { RuntimeRouter } from "./runtime.js";
 import { Sandbox } from "./sandbox.js";
 import { loadSpecBundle } from "./specs.js";
 import { effectiveBuiltinTools } from "./tools.js";
-import { environmentSecretValues, sealSecret } from "./vault.js";
+import { environmentSecretValues, openSecret, sealSecret } from "./vault.js";
 
 export interface AppOptions {
   databasePath?: string;
   dataDir?: string;
   logger?: boolean;
   seed?: boolean;
+  opencodeProxyToken?: string;
   auth?: {
     username: string;
     password: string;
@@ -168,14 +169,23 @@ function seedStore(store: Store): void {
       id: defaultRuntimeProfileId,
       kind: "runtime-profile",
       name: "Snowmountain Managed Agents Preview",
-      description: "可恢复的长任务 Harness：持久 Session、Tool/MCP 路由、策略、子 Agent 与按需 Sandbox。",
+      description: "基础 Managed Agent Runtime：持久 Session、自动上下文压缩、Tool/MCP 路由、策略、子 Agent 与按需 Sandbox。",
       tenantId: "system",
       ownerId: "platform",
       engine: "snowmountain-harness",
-      version: "2026-07-15",
+      version: "2026-07-30",
       default: true,
       enabled: true,
-      capabilities: ["durable-session", "tool-loop", "mcp-proxy", "subagents", "approval", "sandbox-as-tool"]
+      capabilities: ["durable-session", "context-compaction", "tool-loop", "mcp-proxy", "subagents", "approval", "sandbox-as-tool"]
+    });
+  } else {
+    store.update<RuntimeProfile>(defaultRuntimeProfileId, {
+      name: "Snowmountain Managed Agents Preview",
+      description: "基础 Managed Agent Runtime：持久 Session、自动上下文压缩、Tool/MCP 路由、策略、子 Agent 与按需 Sandbox。",
+      version: "2026-07-30",
+      default: true,
+      enabled: true,
+      capabilities: ["durable-session", "context-compaction", "tool-loop", "mcp-proxy", "subagents", "approval", "sandbox-as-tool"]
     });
   }
   if (!store.get<RuntimeProfile>(openCodeRuntimeProfileId)) {
@@ -188,6 +198,15 @@ function seedStore(store: Store): void {
       ownerId: "platform",
       engine: "opencode",
       version: "1.18.9-preview.1",
+      default: false,
+      enabled: Boolean(config.opencodeServerUrl),
+      capabilities: ["durable-session", "context-compaction", "provider-agnostic", "tools-disabled-preview"]
+    });
+  } else {
+    store.update<RuntimeProfile>(openCodeRuntimeProfileId, {
+      name: "OpenCode Headless Preview",
+      description: "OpenCode Server/SDK 执行内核灰度：模型循环、持久 Session 与自动 compact 已开放；Ark Tool Bridge 完成前内置 Tool 保持关闭。",
+      version: "1.18.9-preview.2",
       default: false,
       enabled: Boolean(config.opencodeServerUrl),
       capabilities: ["durable-session", "context-compaction", "provider-agnostic", "tools-disabled-preview"]
@@ -326,6 +345,7 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
     cookieSecure: options.auth?.cookieSecure ?? config.authCookieSecure,
     cookiePath: options.auth?.cookiePath ?? config.authCookiePath
   };
+  const opencodeProxyToken = options.opencodeProxyToken ?? config.opencodeProxyToken;
   await app.register(cors, { origin: authOptions.password ? false : true, credentials: true });
   const store = new Store(options.databasePath ?? resolve(config.dataDir, "snowmountain.db"));
   const specBundle = loadSpecBundle(config.specBundlePath);
@@ -428,6 +448,33 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
     auth.logout(request);
     reply.header("set-cookie", auth.clearCookies());
     return { authenticated: false };
+  });
+
+  app.post("/internal/opencode/v1/chat/completions", async (request, reply) => {
+    const authorization = request.headers.authorization ?? "";
+    const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+    const expected = opencodeProxyToken;
+    const authorized = Boolean(token && expected)
+      && createHash("sha256").update(token).digest("hex") === createHash("sha256").update(expected).digest("hex");
+    if (!authorized) return reply.code(401).send({ error: "invalid_opencode_proxy_token" });
+    const parsed = z.object({ model: z.string().min(1) }).passthrough().safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: "invalid_model_request" });
+    const endpoint = store.list<ModelEndpoint>("model-endpoint", "system")
+      .find((candidate) => candidate.enabled && candidate.models.some((model) => model.enabled && model.name === parsed.data.model));
+    const model = endpoint?.models.find((candidate) => candidate.enabled && candidate.name === parsed.data.model);
+    const apiKey = endpoint?.apiKeyCiphertext ? openSecret(endpoint.apiKeyCiphertext) : process.env.MODEL_API_KEY;
+    if (!endpoint?.baseUrl || !model || !apiKey) return reply.code(404).send({ error: "model_catalog_item_not_available" });
+    const upstream = await fetch(`${endpoint.baseUrl.replace(/\/$/, "")}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({ ...parsed.data, model: model.name }),
+      signal: AbortSignal.timeout(180_000)
+    });
+    reply.code(upstream.status);
+    reply.header("content-type", upstream.headers.get("content-type") ?? "application/json");
+    const requestId = upstream.headers.get("x-request-id");
+    if (requestId) reply.header("x-request-id", requestId);
+    return reply.send(Buffer.from(await upstream.arrayBuffer()));
   });
 
   app.get<{ Querystring: { limit?: string } }>("/v1/audit", { preHandler: requireAdmin }, async (request): Promise<{ items: AuditEvent[] }> => ({

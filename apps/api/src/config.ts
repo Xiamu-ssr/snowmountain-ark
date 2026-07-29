@@ -26,5 +26,6 @@ export const config = {
   opencodeServerUrl: process.env.OPENCODE_SERVER_URL?.replace(/\/$/, "") ?? "",
   opencodeServerUsername: process.env.OPENCODE_SERVER_USERNAME ?? "opencode",
   opencodeServerPassword: process.env.OPENCODE_SERVER_PASSWORD ?? "",
-  opencodeProviderId: process.env.OPENCODE_PROVIDER_ID ?? "zenmux"
+  opencodeProviderId: process.env.OPENCODE_PROVIDER_ID ?? "ark",
+  opencodeProxyToken: process.env.OPENCODE_PROXY_TOKEN ?? ""
 } as const;

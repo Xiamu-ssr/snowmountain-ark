@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import type { Agent, Environment, Session, SessionEvent } from "@snowmountain/contracts";
+import { defaultToolPolicies } from "@snowmountain/contracts";
+import { Store } from "../src/db.js";
+import { Harness } from "../src/harness.js";
+import { Sandbox } from "../src/sandbox.js";
+import { sealSecret } from "../src/vault.js";
+
+test("Snowmountain Harness compacts long conversations before the main model turn", async () => {
+  const root = await mkdtemp(join(tmpdir(), "snowmountain-compact-"));
+  const requests: Array<{ messages: Array<{ role: string; content: string }> }> = [];
+  const modelServer = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => { body += chunk; });
+    request.on("end", () => {
+      const parsed = JSON.parse(body) as { messages: Array<{ role: string; content: string }> };
+      requests.push(parsed);
+      const compacting = parsed.messages[0]?.content.includes("Compact the conversation");
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({
+        choices: [{ message: { role: "assistant", content: compacting ? "保留目标、关键约束与未完成事项。" : "上下文仍然连贯。" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: compacting ? 700 : 120, completion_tokens: compacting ? 30 : 12 }
+      }));
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    modelServer.once("error", reject);
+    modelServer.listen(0, "127.0.0.1", resolve);
+  });
+  const address = modelServer.address();
+  if (!address || typeof address === "string") throw new Error("mock model did not bind");
+
+  const store = new Store(join(root, "test.db"));
+  const environment = store.create<Environment>("environment", {
+    id: "env-compact", kind: "environment", name: "Compact", description: "", dependencies: [], variables: [],
+    initializationScript: "", credentialIds: [], networkAllowlist: [], filesystemMode: "read-write-no-delete"
+  });
+  const agent = store.create<Agent>("agent", {
+    id: "agent-compact", kind: "agent", name: "Compact", description: "", version: 1, activeVersion: 1,
+    baseAgent: "runtime-compact",
+    model: { provider: "openai-compatible", name: "compact-model", baseUrl: `http://127.0.0.1:${address.port}/v1`, contextWindow: 4_096 },
+    systemPrompt: "Keep the conversation coherent.", skillIds: [], mcpIds: [], mcpServers: [], subAgentIds: [],
+    toolPolicies: Object.fromEntries(Object.keys(defaultToolPolicies).map((name) => [name, "deny"])) as Agent["toolPolicies"], tags: []
+  });
+  const session = store.create<Session>("session", {
+    id: "session-compact", kind: "session", name: "Compact", description: "", agentId: agent.id,
+    environmentId: environment.id, environmentSnapshot: environment, memoryStoreIds: [], status: "idle",
+    inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, workspacePath: "/workspace",
+    resourceConfig: { cpu: 1, memoryMiB: 512, maxRuntimeSeconds: 3600, networkMode: "full" }
+  });
+  for (let index = 0; index < 10; index += 1) {
+    store.appendEvent(session.id, index % 2 === 0 ? "user" : "assistant", { content: `${index}: ${"历史上下文".repeat(160)}` });
+  }
+  const harness = new Harness(store, new Sandbox({ dataDir: root, driver: "local", image: "node:24-bookworm-slim" }));
+  try {
+    process.env.MODEL_API_KEY = "test-key";
+    await harness.run(session.id, "请继续完成任务");
+    const events = store.events(session.id, 0, 1_000) as SessionEvent[];
+    const compact = events.find((event) => event.type === "compaction");
+    assert.ok(compact);
+    assert.equal((compact.payload as { fallback: boolean }).fallback, false);
+    assert.equal(requests.length, 2);
+    assert.ok(requests[1]?.messages.some((message) => message.content.includes("保留目标、关键约束与未完成事项")));
+    assert.match(JSON.stringify(events.filter((event) => event.type === "assistant").at(-1)?.payload), /上下文仍然连贯/);
+  } finally {
+    delete process.env.MODEL_API_KEY;
+    store.close();
+    await new Promise<void>((resolve) => modelServer.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});

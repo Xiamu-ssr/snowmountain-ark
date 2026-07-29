@@ -4,6 +4,7 @@ The production layout deliberately separates the credential-bearing API from the
 
 - `web`: static human control plane, only bound to host loopback;
 - `api`: SQLite, Vault, auth, Harness and MCP proxy; no Docker socket;
+- `opencode`: optional Headless Runtime sidecar; receives only an internal model-proxy token, never the provider API key, and keeps built-in tools disabled until Ark Tool Bridge exists;
 - `worker`: no Vault master key, model Credential or MCP Credential; owns Docker execution and the shared workspace volume, and transiently receives explicitly bound ENV values for one command;
 - host Nginx: TLS, `/ark/` path routing, security headers and login rate limiting.
 
@@ -97,11 +98,15 @@ Agent versions, Session events, queued jobs and Session workspaces.
 
 ```sh
 ./backup.sh
-docker compose --env-file .env.production -f docker-compose.prod.yml stop web api
+docker compose --env-file .env.production -f docker-compose.prod.yml stop web opencode api
 docker compose --env-file .env.production -f docker-compose.prod.yml run --rm --no-deps api \
   node apps/api/dist/reset-managed-data.js --confirm=RESET
-docker compose --env-file .env.production -f docker-compose.prod.yml up -d api web
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d api opencode web
 ```
+
+The stock-research reset additionally requires `WIND_API_KEY` in the one-shot
+container environment. It validates the key before deleting existing Managed
+Data, then encrypts it into one Vault Credential; the value is never printed.
 
 Never add a frontend default-value shim or API dual-read path as a substitute
 for that deployment step.

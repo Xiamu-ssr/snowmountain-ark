@@ -13,12 +13,12 @@
   "schema": "spec/schema/snowmountain-spec.schema.json",
   "summary": {
     "specs": 12,
-    "features": 42,
+    "features": 43,
     "statuses": {
       "planned": 7,
       "partial": 8,
-      "implemented": 10,
-      "verified": 29,
+      "implemented": 9,
+      "verified": 31,
       "deprecated": 0
     }
   },
@@ -142,9 +142,15 @@
             "evidence": "apps/api/src/runtime.ts"
           },
           {
-            "id": "context-compaction",
+            "id": "harness-context-compaction",
+            "label": "Snowmountain Harness 按模型上下文预算自动压缩并记录续聊摘要",
+            "status": "verified",
+            "evidence": "apps/api/test/harness.test.ts"
+          },
+          {
+            "id": "opencode-context-compaction",
             "label": "OpenCode compact 事件映射与持久外部 Session",
-            "status": "implemented",
+            "status": "verified",
             "evidence": "apps/api/test/opencode-runtime.test.ts"
           },
           {
@@ -156,7 +162,7 @@
         "limitations": [
           "生产环境已配置 ZenMux OpenAI-compatible Endpoint；仍需补充 Provider 级限流、重试与费用对账。",
           "OpenCode Preview 默认关闭全部内置 Tool；在方舟 Tool Bridge 完成前不得用 sidecar shell 绕过 Vault 与 Sandbox。",
-          "OpenCode Server URL 未配置时 Preview Profile 保持停用。"
+          "OpenCode Preview 已通过受控 sidecar 开放，但在 Tool Bridge 完成前只承担模型循环与 compact。"
         ]
       },
       "implementation": {
@@ -176,6 +182,7 @@
       "verification": {
         "tests": [
           "apps/api/test/api.test.ts",
+          "apps/api/test/harness.test.ts",
           "apps/api/test/opencode-runtime.test.ts",
           "apps/api/test/mcp.test.ts"
         ],
@@ -199,7 +206,7 @@
         ]
       },
       "sourcePath": "spec/contracts/agent-runtime.yaml",
-      "source": "dsl: snowmountain.spec/v1\nkind: component\nmetadata:\n  id: agent.runtime\n  title: Agent 运行时与模型工具循环\n  status: partial\n  owners: [agent-runtime]\n  tags: [harness, model, tools]\nintent:\n  summary: 保持 Session、Tool 与证据契约稳定，同时允许替换模型和 Agent Runtime 实现。\n  outcomes:\n    - 确定性测试无需外部 LLM。\n    - OpenAI-compatible Endpoint 通过同一 Policy 与事件面执行有上限的 Tool 循环。\n    - OpenCode Headless Server/SDK 可作为独立 Runtime Profile 灰度，不引入 DMG/TUI 产品界面。\n    - Agent 保存 Latest 与当前版本；Session 只保存 Agent 引用。\n  nonGoals:\n    - 把当前自研 Harness 描述成与 OpenCode 功能等价。\n    - 接入 Claude Runtime。\nknowledge:\n  - docs/notes/anthropic-managed-agents.md\n  - docs/notes/anthropic-auto-mode.md\n  - docs/notes/base-agent-runtime-and-platform-control.md\nspecRefs: [session.lifecycle, sandbox.boundary, tool.resolution, credential.binding, platform.boundary, mcp.gateway]\ncontract:\n  role: replaceable-agent-runtime-router\n  runtime: snowmountain-harness-plus-opencode-preview\n  adapters:\n    - { id: deterministic-local, label: 不调用 LLM 的本地确定性 Harness }\n    - { id: openai-compatible, label: OpenAI-compatible Chat Completions Tool 循环 }\n    - { id: opencode, label: OpenCode Headless Server/SDK Runtime Preview }\n  ports:\n    - { id: interaction, direction: in, protocol: durable-interaction-job/v1 }\n    - { id: model, direction: out, protocol: openai-chat-completions-compatible }\n    - { id: tools, direction: out, protocol: policy-gated-tool-call/v1 }\n    - { id: evidence, direction: out, protocol: append-only-session-events/v1 }\n  features:\n    - { id: runtime-profile, label: Base Agent Runtime Profile 版本化与 Agent 固定引用, status: verified, evidence: apps/api/test/api.test.ts }\n    - { id: deterministic-mode, label: 确定性无 LLM 验收模式, status: verified, evidence: apps/api/test/api.test.ts }\n    - { id: openai-loop, label: OpenAI-compatible 模型与 Tool 循环, status: implemented, evidence: apps/api/src/harness.ts }\n    - { id: active-version, label: Agent 当前版本切换与 Session 动态解析, status: verified, evidence: apps/api/test/api.test.ts }\n    - { id: sdk-adapter, label: OpenCode Runtime Adapter, status: implemented, evidence: apps/api/src/opencode-runtime.ts }\n    - { id: adapter-manifest, label: Runtime Adapter 能力清单与平台资源所有权协商, status: implemented, evidence: apps/api/src/runtime.ts }\n    - { id: context-compaction, label: OpenCode compact 事件映射与持久外部 Session, status: implemented, evidence: apps/api/test/opencode-runtime.test.ts }\n    - { id: opencode-tool-bridge, label: OpenCode Tool 经方舟 Policy/Vault/Sandbox 桥接, status: planned }\n  limitations:\n    - 生产环境已配置 ZenMux OpenAI-compatible Endpoint；仍需补充 Provider 级限流、重试与费用对账。\n    - OpenCode Preview 默认关闭全部内置 Tool；在方舟 Tool Bridge 完成前不得用 sidecar shell 绕过 Vault 与 Sandbox。\n    - OpenCode Server URL 未配置时 Preview Profile 保持停用。\nimplementation:\n  code:\n    - apps/api/src/runtime.ts\n    - apps/api/src/harness.ts\n    - apps/api/src/opencode-runtime.ts\n    - apps/api/src/mcp.ts\n    - apps/api/src/policy.ts\n  notes:\n    - Runtime Adapter 绝不能绕过 Policy、Sandbox、Vault 代理或 Session 事件。\n    - OpenCode 指执行内核的 headless Server/SDK，不是 DMG、TUI 或 Web 客户端。\n    - 成熟桌面 Runtime 不需要先 Fork；先以 Adapter 收编模型循环与 compact。只有缺失 Tool Provider、事件、取消或外部 Session 钩子时，才对上游做窄补丁。\nverification:\n  tests:\n    - apps/api/test/api.test.ts\n    - apps/api/test/opencode-runtime.test.ts\n    - apps/api/test/mcp.test.ts\n  assertions:\n    - { id: stable-evidence, assertion: 确定性路径与外部模型路径必须产生相同的事件契约。 }\n    - { id: replaceable-runtime, assertion: 替换模型 Adapter 不得改变 Session 身份或 Workspace 所有权。 }\n    - { id: base-agent-is-runtime, assertion: Base Agent 选择 Runtime Profile，不得与 LLM 模型或业务子 Agent 混为一谈。 }\n    - { id: platform-owns-durability, assertion: 外部 Runtime 只能保存可重建投影；Session、事件、Workspace 与 Credential 的最终所有权始终属于 Ark。 }\n"
+      "source": "dsl: snowmountain.spec/v1\nkind: component\nmetadata:\n  id: agent.runtime\n  title: Agent 运行时与模型工具循环\n  status: partial\n  owners: [agent-runtime]\n  tags: [harness, model, tools]\nintent:\n  summary: 保持 Session、Tool 与证据契约稳定，同时允许替换模型和 Agent Runtime 实现。\n  outcomes:\n    - 确定性测试无需外部 LLM。\n    - OpenAI-compatible Endpoint 通过同一 Policy 与事件面执行有上限的 Tool 循环。\n    - OpenCode Headless Server/SDK 可作为独立 Runtime Profile 灰度，不引入 DMG/TUI 产品界面。\n    - Agent 保存 Latest 与当前版本；Session 只保存 Agent 引用。\n  nonGoals:\n    - 把当前自研 Harness 描述成与 OpenCode 功能等价。\n    - 接入 Claude Runtime。\nknowledge:\n  - docs/notes/anthropic-managed-agents.md\n  - docs/notes/anthropic-auto-mode.md\n  - docs/notes/base-agent-runtime-and-platform-control.md\nspecRefs: [session.lifecycle, sandbox.boundary, tool.resolution, credential.binding, platform.boundary, mcp.gateway]\ncontract:\n  role: replaceable-agent-runtime-router\n  runtime: snowmountain-harness-plus-opencode-preview\n  adapters:\n    - { id: deterministic-local, label: 不调用 LLM 的本地确定性 Harness }\n    - { id: openai-compatible, label: OpenAI-compatible Chat Completions Tool 循环 }\n    - { id: opencode, label: OpenCode Headless Server/SDK Runtime Preview }\n  ports:\n    - { id: interaction, direction: in, protocol: durable-interaction-job/v1 }\n    - { id: model, direction: out, protocol: openai-chat-completions-compatible }\n    - { id: tools, direction: out, protocol: policy-gated-tool-call/v1 }\n    - { id: evidence, direction: out, protocol: append-only-session-events/v1 }\n  features:\n    - { id: runtime-profile, label: Base Agent Runtime Profile 版本化与 Agent 固定引用, status: verified, evidence: apps/api/test/api.test.ts }\n    - { id: deterministic-mode, label: 确定性无 LLM 验收模式, status: verified, evidence: apps/api/test/api.test.ts }\n    - { id: openai-loop, label: OpenAI-compatible 模型与 Tool 循环, status: implemented, evidence: apps/api/src/harness.ts }\n    - { id: active-version, label: Agent 当前版本切换与 Session 动态解析, status: verified, evidence: apps/api/test/api.test.ts }\n    - { id: sdk-adapter, label: OpenCode Runtime Adapter, status: implemented, evidence: apps/api/src/opencode-runtime.ts }\n    - { id: adapter-manifest, label: Runtime Adapter 能力清单与平台资源所有权协商, status: implemented, evidence: apps/api/src/runtime.ts }\n    - { id: harness-context-compaction, label: Snowmountain Harness 按模型上下文预算自动压缩并记录续聊摘要, status: verified, evidence: apps/api/test/harness.test.ts }\n    - { id: opencode-context-compaction, label: OpenCode compact 事件映射与持久外部 Session, status: verified, evidence: apps/api/test/opencode-runtime.test.ts }\n    - { id: opencode-tool-bridge, label: OpenCode Tool 经方舟 Policy/Vault/Sandbox 桥接, status: planned }\n  limitations:\n    - 生产环境已配置 ZenMux OpenAI-compatible Endpoint；仍需补充 Provider 级限流、重试与费用对账。\n    - OpenCode Preview 默认关闭全部内置 Tool；在方舟 Tool Bridge 完成前不得用 sidecar shell 绕过 Vault 与 Sandbox。\n    - OpenCode Preview 已通过受控 sidecar 开放，但在 Tool Bridge 完成前只承担模型循环与 compact。\nimplementation:\n  code:\n    - apps/api/src/runtime.ts\n    - apps/api/src/harness.ts\n    - apps/api/src/opencode-runtime.ts\n    - apps/api/src/mcp.ts\n    - apps/api/src/policy.ts\n  notes:\n    - Runtime Adapter 绝不能绕过 Policy、Sandbox、Vault 代理或 Session 事件。\n    - OpenCode 指执行内核的 headless Server/SDK，不是 DMG、TUI 或 Web 客户端。\n    - 成熟桌面 Runtime 不需要先 Fork；先以 Adapter 收编模型循环与 compact。只有缺失 Tool Provider、事件、取消或外部 Session 钩子时，才对上游做窄补丁。\nverification:\n  tests:\n    - apps/api/test/api.test.ts\n    - apps/api/test/harness.test.ts\n    - apps/api/test/opencode-runtime.test.ts\n    - apps/api/test/mcp.test.ts\n  assertions:\n    - { id: stable-evidence, assertion: 确定性路径与外部模型路径必须产生相同的事件契约。 }\n    - { id: replaceable-runtime, assertion: 替换模型 Adapter 不得改变 Session 身份或 Workspace 所有权。 }\n    - { id: base-agent-is-runtime, assertion: Base Agent 选择 Runtime Profile，不得与 LLM 模型或业务子 Agent 混为一谈。 }\n    - { id: platform-owns-durability, assertion: 外部 Runtime 只能保存可重建投影；Session、事件、Workspace 与 Credential 的最终所有权始终属于 Ark。 }\n"
     },
     {
       "dsl": "snowmountain.spec/v1",
@@ -1506,7 +1513,8 @@
           "每个 Session 内 Interaction 串行执行，持久队列跨进程重启恢复。",
           "被中断的副作用不会在重启后静默重放。",
           "Session 只保存 agentId；每次 Interaction 解析 Agent 当前版本，历史实际版本写入事件。",
-          "Session 创建时保存完整 Environment 快照；Environment 后续修改只影响新 Session。"
+          "Session 创建时保存完整 Environment 快照；Environment 后续修改只影响新 Session。",
+          "长对话按 Runtime 上下文预算自动 compact，摘要、覆盖游标和降级状态写入追加事件流。"
         ],
         "nonGoals": [
           "在没有显式重试的情况下重建被中断的模型或 Tool Call。"
@@ -1609,6 +1617,10 @@
           {
             "id": "environment-snapshot",
             "assertion": "Session 固定创建时的 Environment 内容，运行时不得混用模板的后续修订。"
+          },
+          {
+            "id": "compact-is-session-state",
+            "assertion": "compact 摘要属于 Session 事件，不得覆盖显式长期 Memory。"
           }
         ]
       },
@@ -1620,12 +1632,13 @@
         ],
         "notes": [
           "当前持久队列与事件存储由 SQLite WAL 实现。",
-          "数据模型仍兼容历史 waiting_approval 事件；当前调试模式自动放行 approval policy，不进入该状态。"
+          "当前调试模式自动放行 approval policy，不进入 waiting_approval 状态。"
         ]
       },
       "verification": {
         "tests": [
-          "apps/api/test/api.test.ts"
+          "apps/api/test/api.test.ts",
+          "apps/api/test/harness.test.ts"
         ],
         "assertions": [
           {
@@ -1639,7 +1652,7 @@
         ]
       },
       "sourcePath": "spec/contracts/session-lifecycle.yaml",
-      "source": "dsl: snowmountain.spec/v1\nkind: state-machine\nmetadata:\n  id: session.lifecycle\n  title: Managed Session 持久生命周期\n  status: verified\n  owners: [control-plane]\n  tags: [session, queue, recovery]\nintent:\n  summary: Session 是持久状态与证据，不等于一次模型请求或一个 Sandbox Container 的生命周期。\n  outcomes:\n    - 每个 Session 内 Interaction 串行执行，持久队列跨进程重启恢复。\n    - 被中断的副作用不会在重启后静默重放。\n    - Session 只保存 agentId；每次 Interaction 解析 Agent 当前版本，历史实际版本写入事件。\n    - Session 创建时保存完整 Environment 快照；Environment 后续修改只影响新 Session。\n  nonGoals:\n    - 在没有显式重试的情况下重建被中断的模型或 Tool Call。\nknowledge:\n  - docs/notes/anthropic-managed-agents.md\n  - docs/notes/fable5-sdd-dialogue-reading-notes.md\nspecRefs: [sandbox.boundary, agent.runtime]\ncontract:\n  initial: idle\n  states:\n    - { id: idle, label: 空闲 }\n    - { id: queued, label: 已排队 }\n    - { id: running, label: 运行中 }\n    - { id: failed, label: 失败 }\n    - { id: stopped, label: 已停止, terminal: true }\n  transitions:\n    - { from: idle, event: interaction_submitted, to: queued, effect: persist_job_and_status_event }\n    - { from: failed, event: explicit_retry, to: queued, effect: persist_new_job }\n    - { from: queued, event: worker_claimed, to: running, effect: append_running_event }\n    - { from: queued, event: user_stop, to: stopped, effect: cancel_queued_job }\n    - { from: running, event: turn_completed, to: idle, effect: append_end_turn }\n    - { from: running, event: execution_failed, to: failed, effect: persist_error }\n    - { from: running, event: user_stop, to: stopped, effect: abort_execution }\n  invariants:\n    - { id: one-active-job, assertion: 同一 Session 同时最多执行一个 Interaction。 }\n    - { id: append-only-evidence, assertion: 每次状态转换都必须写入只追加的 Session 事件。 }\n    - { id: no-silent-replay, assertion: 重启时仍在运行的 Job 必须转为失败，不得自动重放。 }\n    - { id: agent-reference-only, assertion: Session 不固定 Agent Version；当前版本由 Agent 资源统一选择。 }\n    - { id: environment-snapshot, assertion: Session 固定创建时的 Environment 内容，运行时不得混用模板的后续修订。 }\nimplementation:\n  code:\n    - apps/api/src/queue.ts\n    - apps/api/src/db.ts\n    - apps/api/src/harness.ts\n  notes:\n    - 当前持久队列与事件存储由 SQLite WAL 实现。\n    - 数据模型仍兼容历史 waiting_approval 事件；当前调试模式自动放行 approval policy，不进入该状态。\nverification:\n  tests:\n    - apps/api/test/api.test.ts\n  assertions:\n    - { id: queue-restart, assertion: 启动前已持久化的排队 Interaction 会在重启后继续处理。 }\n    - { id: workspace-restart, assertion: API 进程重启后，Session 仍能读取同一 Workspace 文件。 }\n"
+      "source": "dsl: snowmountain.spec/v1\nkind: state-machine\nmetadata:\n  id: session.lifecycle\n  title: Managed Session 持久生命周期\n  status: verified\n  owners: [control-plane]\n  tags: [session, queue, recovery]\nintent:\n  summary: Session 是持久状态与证据，不等于一次模型请求或一个 Sandbox Container 的生命周期。\n  outcomes:\n    - 每个 Session 内 Interaction 串行执行，持久队列跨进程重启恢复。\n    - 被中断的副作用不会在重启后静默重放。\n    - Session 只保存 agentId；每次 Interaction 解析 Agent 当前版本，历史实际版本写入事件。\n    - Session 创建时保存完整 Environment 快照；Environment 后续修改只影响新 Session。\n    - 长对话按 Runtime 上下文预算自动 compact，摘要、覆盖游标和降级状态写入追加事件流。\n  nonGoals:\n    - 在没有显式重试的情况下重建被中断的模型或 Tool Call。\nknowledge:\n  - docs/notes/anthropic-managed-agents.md\n  - docs/notes/fable5-sdd-dialogue-reading-notes.md\nspecRefs: [sandbox.boundary, agent.runtime]\ncontract:\n  initial: idle\n  states:\n    - { id: idle, label: 空闲 }\n    - { id: queued, label: 已排队 }\n    - { id: running, label: 运行中 }\n    - { id: failed, label: 失败 }\n    - { id: stopped, label: 已停止, terminal: true }\n  transitions:\n    - { from: idle, event: interaction_submitted, to: queued, effect: persist_job_and_status_event }\n    - { from: failed, event: explicit_retry, to: queued, effect: persist_new_job }\n    - { from: queued, event: worker_claimed, to: running, effect: append_running_event }\n    - { from: queued, event: user_stop, to: stopped, effect: cancel_queued_job }\n    - { from: running, event: turn_completed, to: idle, effect: append_end_turn }\n    - { from: running, event: execution_failed, to: failed, effect: persist_error }\n    - { from: running, event: user_stop, to: stopped, effect: abort_execution }\n  invariants:\n    - { id: one-active-job, assertion: 同一 Session 同时最多执行一个 Interaction。 }\n    - { id: append-only-evidence, assertion: 每次状态转换都必须写入只追加的 Session 事件。 }\n    - { id: no-silent-replay, assertion: 重启时仍在运行的 Job 必须转为失败，不得自动重放。 }\n    - { id: agent-reference-only, assertion: Session 不固定 Agent Version；当前版本由 Agent 资源统一选择。 }\n    - { id: environment-snapshot, assertion: Session 固定创建时的 Environment 内容，运行时不得混用模板的后续修订。 }\n    - { id: compact-is-session-state, assertion: compact 摘要属于 Session 事件，不得覆盖显式长期 Memory。 }\nimplementation:\n  code:\n    - apps/api/src/queue.ts\n    - apps/api/src/db.ts\n    - apps/api/src/harness.ts\n  notes:\n    - 当前持久队列与事件存储由 SQLite WAL 实现。\n    - 当前调试模式自动放行 approval policy，不进入 waiting_approval 状态。\nverification:\n  tests:\n    - apps/api/test/api.test.ts\n    - apps/api/test/harness.test.ts\n  assertions:\n    - { id: queue-restart, assertion: 启动前已持久化的排队 Interaction 会在重启后继续处理。 }\n    - { id: workspace-restart, assertion: API 进程重启后，Session 仍能读取同一 Workspace 文件。 }\n"
     },
     {
       "dsl": "snowmountain.spec/v1",
@@ -1819,9 +1832,16 @@
       "specId": "agent.runtime"
     },
     {
-      "id": "context-compaction",
+      "id": "harness-context-compaction",
+      "label": "Snowmountain Harness 按模型上下文预算自动压缩并记录续聊摘要",
+      "status": "verified",
+      "evidence": "apps/api/test/harness.test.ts",
+      "specId": "agent.runtime"
+    },
+    {
+      "id": "opencode-context-compaction",
       "label": "OpenCode compact 事件映射与持久外部 Session",
-      "status": "implemented",
+      "status": "verified",
       "evidence": "apps/api/test/opencode-runtime.test.ts",
       "specId": "agent.runtime"
     },
