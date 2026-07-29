@@ -4,18 +4,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { Environment, Session, ToolCall } from "@snowmountain/contracts";
-import { Sandbox } from "../src/sandbox.js";
+import { environmentInstallScript, Sandbox } from "../src/sandbox.js";
 
 const now = new Date().toISOString();
-const session: Session = {
-  id: "sesn-test", kind: "session", name: "test", description: "", createdAt: now, updatedAt: now,
-  agentId: "agent-test", agentVersion: 1, environmentId: "env-test", memoryStoreIds: [], status: "idle",
-  inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, workspacePath: "/workspace",
-  resourceConfig: { cpu: 1, memoryMiB: 512, maxRuntimeSeconds: 3600, networkMode: "full" }
-};
 const environment: Environment = {
   id: "env-test", kind: "environment", name: "test", description: "", createdAt: now, updatedAt: now,
-  packages: [], variables: [], networkAllowlist: [], filesystemMode: "read-write-no-delete"
+  dependencies: [], variables: [], initializationScript: "", credentialIds: [],
+  networkAllowlist: [], filesystemMode: "read-write-no-delete"
+};
+const session: Session = {
+  id: "sesn-test", kind: "session", name: "test", description: "", createdAt: now, updatedAt: now,
+  agentId: "agent-test", environmentId: "env-test", environmentSnapshot: environment, memoryStoreIds: [], status: "idle",
+  inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, workspacePath: "/workspace",
+  resourceConfig: { cpu: 1, memoryMiB: 512, maxRuntimeSeconds: 3600, networkMode: "full" }
 };
 
 function call(name: ToolCall["name"], input: Record<string, unknown>): ToolCall {
@@ -44,4 +45,15 @@ test("rejects path traversal outside the session workspace", async () => {
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("builds immutable Environment dependencies with their package managers", () => {
+  const script = environmentInstallScript([
+    { manager: "apt", name: "git" }, { manager: "pip", name: "httpx==0.28.1" },
+    { manager: "npm", name: "tsx@4.19.4" }, { manager: "go", name: "golang.org/x/tools/gopls@latest" }
+  ]);
+  assert.match(script, /apt-get install -y --no-install-recommends 'git'/);
+  assert.match(script, /pip install --no-cache-dir --break-system-packages 'httpx==0.28.1'/);
+  assert.match(script, /npm install --global 'tsx@4.19.4'/);
+  assert.match(script, /go install 'golang.org\/x\/tools\/gopls@latest'/);
 });

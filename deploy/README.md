@@ -4,7 +4,7 @@ The production layout deliberately separates the credential-bearing API from the
 
 - `web`: static human control plane, only bound to host loopback;
 - `api`: SQLite, Vault, auth, Harness and MCP proxy; no Docker socket;
-- `worker`: no Vault or model credentials; owns Docker execution and the shared workspace volume;
+- `worker`: no Vault master key, model Credential or MCP Credential; owns Docker execution and the shared workspace volume, and transiently receives explicitly bound ENV values for one command;
 - host Nginx: TLS, `/ark/` path routing, security headers and login rate limiting.
 
 ## Deploy
@@ -90,8 +90,9 @@ retry so tool side effects are never silently replayed.
 
 - only host Nginx and loopback port `4311` are reachable from outside the Compose network;
 - the API container has Vault/model secrets and no Docker Socket;
-- the Worker has the Docker Socket and no Vault/model secrets;
-- child sandboxes use no network, read-only rootfs, dropped capabilities,
-  `no-new-privileges`, PID/CPU/memory/runtime limits and one Session workspace;
+- the Worker has the Docker Socket but cannot enumerate/decrypt Vault; it may only receive the current Session command's explicitly bound ENV values;
+- Session sandboxes default to bridge networking and can be set to `networkMode=deny`; they use a read-only rootfs, dropped capabilities,
+  `no-new-privileges`, PID/CPU/memory/runtime limits and one persistent Session workspace;
+- MCP/model secrets never enter Worker or Sandbox; ENV values never enter persistent container configuration, though code in the command can read them;
 - control-plane writes require an authenticated SameSite cookie plus a CSRF token;
 - audit records contain actor, route, result, source IP and request ID, never passwords, prompts or tokens.

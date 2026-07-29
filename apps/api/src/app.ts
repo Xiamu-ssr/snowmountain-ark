@@ -10,9 +10,12 @@ import type {
   Credential,
   DependencyEdge,
   Environment,
+  EnvironmentCredential,
   ManagedResource,
   MarketCatalog,
   MarketEntry,
+  McpOAuthCredential,
+  McpStaticCredential,
   MemoryStore,
   ModelCatalogItem,
   ModelEndpoint,
@@ -35,7 +38,7 @@ import { InteractionQueue } from "./queue.js";
 import { Sandbox } from "./sandbox.js";
 import { loadSpecBundle } from "./specs.js";
 import { effectiveBuiltinTools } from "./tools.js";
-import { openSecret, sealSecret } from "./vault.js";
+import { environmentSecretValues, sealSecret } from "./vault.js";
 
 export interface AppOptions {
   databasePath?: string;
@@ -56,13 +59,22 @@ const baseInput = z.object({
   description: z.string().max(1000).optional().default("")
 });
 
+function canonicalMemoryPath(value: string): string {
+  const path = value.trim().replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+/g, "/");
+  return `/${path.endsWith(".md") ? path : `${path}.md`}`;
+}
+
+const memoryPathInput = z.string().min(1).max(500).transform(canonicalMemoryPath).refine((path) => {
+  const segments = path.slice(1).split("/");
+  return path.endsWith(".md") && segments.every((segment) => segment.length > 0 && ![".", ".."].includes(segment));
+}, "invalid_memory_path");
+
 const toolNames = ["bash", "read", "write", "edit", "glob", "grep", "web_fetch", "web_search"] as const;
 
 const modelInput = z.object({
   provider: z.enum(["mock", "openai-compatible"]),
   name: z.string().min(1),
   baseUrl: z.string().url().optional(),
-  credentialId: z.string().optional(),
   endpointId: z.string().optional(),
   displayName: z.string().optional(),
   contextWindow: z.number().int().positive().optional(),
@@ -83,6 +95,16 @@ const mcpBindingInput = z.object({
   description: z.string().optional()
 });
 
+const environmentDependencyInput = z.object({
+  manager: z.enum(["pip", "apt", "cargo", "gem", "go", "npm"]),
+  name: z.string().min(1).max(200).regex(/^[A-Za-z0-9@][A-Za-z0-9@._+:/=-]*$/)
+});
+
+const environmentVariableInput = z.object({
+  key: z.string().min(1).max(120).regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
+  value: z.string().max(20_000)
+});
+
 const defaultRuntimeProfileId = "Snowmountain-Managed-Agents-Preview-20260715";
 const defaultResourceConfig = { cpu: 1, memoryMiB: 512, maxRuntimeSeconds: 3600, networkMode: "full" as const };
 
@@ -93,18 +115,17 @@ function sanitize(resource: ManagedResource): ManagedResource {
       ...session,
       cacheReadTokens: session.cacheReadTokens ?? 0,
       cacheWriteTokens: session.cacheWriteTokens ?? 0,
-      agentVersion: undefined,
       resourceConfig: session.resourceConfig
         ? { ...session.resourceConfig, networkMode: session.resourceConfig.networkMode === "deny" ? "deny" : "full" }
         : defaultResourceConfig
     };
   }
   if (resource.kind === "agent") resource = { ...resource, activeVersion: resource.activeVersion ?? resource.version, mcpServers: resource.mcpServers ?? [] };
-  if (resource.kind === "environment") {
-    resource = { ...resource, variables: resource.variables.map((variable) => variable.secret ? { ...variable, value: "••••••••" } : variable) };
-  }
   if (resource.kind === "credential") {
-    return { ...resource, secretCiphertext: "••••••••", clientSecretCiphertext: resource.clientSecretCiphertext ? "••••••••" : undefined };
+    if (resource.credentialType === "mcp-oauth") {
+      return { ...resource, secretCiphertext: "••••••••", clientSecretCiphertext: resource.clientSecretCiphertext ? "••••••••" : undefined };
+    }
+    return { ...resource, secretCiphertext: "••••••••" };
   }
   if (resource.kind === "api-key") return { ...resource, keyHash: "••••••••" };
   return resource;
@@ -114,7 +135,6 @@ function dependencyEdges(store: Store, tenantId?: string): DependencyEdge[] {
   const edges: DependencyEdge[] = [];
   for (const agent of store.list<Agent>("agent", tenantId)) {
     edges.push({ source: agent.id, target: `model:${agent.model.name}`, relation: "uses-model" });
-    if (agent.model.credentialId) edges.push({ source: agent.id, target: agent.model.credentialId, relation: "uses-model-credential" });
     for (const id of agent.skillIds) edges.push({ source: agent.id, target: id, relation: "uses-skill" });
     for (const id of agent.mcpIds) edges.push({ source: agent.id, target: id, relation: "uses-mcp" });
     for (const binding of agent.mcpServers ?? []) {
@@ -122,6 +142,11 @@ function dependencyEdges(store: Store, tenantId?: string): DependencyEdge[] {
       if (binding.credentialId) edges.push({ source: `mcp:${binding.id}`, target: binding.credentialId, relation: "uses-credential" });
     }
     for (const id of agent.subAgentIds) edges.push({ source: agent.id, target: id, relation: "delegates-to" });
+  }
+  for (const environment of store.list<Environment>("environment", tenantId)) {
+    for (const credentialId of environment.credentialIds) {
+      edges.push({ source: environment.id, target: credentialId, relation: "injects-env-credential" });
+    }
   }
   for (const session of store.list<Session>("session", tenantId)) {
     edges.push({ source: session.id, target: session.agentId, relation: "runs-agent" });
@@ -180,8 +205,13 @@ function seedStore(store: Store): void {
     kind: "environment",
     name: "Default isolated workspace",
     description: "Session-scoped /workspace with normal outbound network by default.",
-    packages: ["git", "nodejs", "ripgrep"],
+    dependencies: [
+      { manager: "apt", name: "git" },
+      { manager: "apt", name: "ripgrep" }
+    ],
     variables: [],
+    initializationScript: "mkdir -p /workspace",
+    credentialIds: [],
     networkAllowlist: [],
     filesystemMode: "read-write-no-delete"
   });
@@ -190,12 +220,12 @@ function seedStore(store: Store): void {
     kind: "memory-store",
     name: "Product principles",
     description: "Cross-session project principles stored separately from the event log.",
-    memories: [{
+    files: [{
       id: "mem-brain-hands-session",
-      title: "Brain, hands, session",
+      path: "/architecture/brain-hands-session.md",
       content: "Keep the harness, execution targets, and append-only session log independently replaceable.",
-      tags: ["architecture"],
-      createdAt: new Date().toISOString()
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
     }]
   });
   const agent = store.create<Agent>("agent", {
@@ -221,6 +251,7 @@ function seedStore(store: Store): void {
     description: "A durable session with an append-only event log.",
     agentId: agent.id,
     environmentId: environment.id,
+    environmentSnapshot: environment,
     memoryStoreIds: [memory.id],
     status: "idle",
     inputTokens: 0,
@@ -237,6 +268,21 @@ function seedStore(store: Store): void {
     name: "Default vault",
     description: "Credentials are encrypted and only resolved by the proxy layer."
   });
+}
+
+function migrateMemoryStoresToPathTree(store: Store): void {
+  for (const memoryStore of store.list<MemoryStore>("memory-store")) {
+    if (Array.isArray(memoryStore.files)) continue;
+    const legacy = (memoryStore as unknown as { memories?: Array<{ id: string; title?: string; content: string; createdAt: string; updatedAt?: string }> }).memories ?? [];
+    const files = legacy.map((memory) => ({
+      id: memory.id,
+      path: `/legacy/${memory.id}.md`,
+      content: memory.content,
+      createdAt: memory.createdAt,
+      updatedAt: memory.updatedAt ?? memory.createdAt
+    }));
+    store.update<MemoryStore>(memoryStore.id, { files, memories: undefined } as unknown as Partial<MemoryStore>);
+  }
 }
 
 function modelCatalog(store: Store): ModelCatalogItem[] {
@@ -281,6 +327,7 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
   const store = new Store(options.databasePath ?? resolve(config.dataDir, "snowmountain.db"));
   const specBundle = loadSpecBundle(config.specBundlePath);
   if (options.seed ?? true) seedStore(store);
+  migrateMemoryStoresToPathTree(store);
   store.recoverInterruptedSessions();
   store.reconcileSessionTokenUsage();
   const sandbox = new Sandbox({
@@ -563,15 +610,15 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
       .map((id) => visible<Agent>(request, id))
       .find((candidate) => candidate && candidate.subAgentIds.length > 0);
     if (nestedSubAgent) return reply.code(400).send({ error: "nested_multi_agent_not_allowed", agentId: nestedSubAgent.id });
-    if (parsed.data.model?.credentialId) {
-      const credential = visible<Credential>(request, parsed.data.model.credentialId);
-      if (!credential) return reply.code(400).send({ error: "model_credential_not_found", credentialId: parsed.data.model.credentialId });
-      if (!["model", "generic"].includes(credential.usage ?? "mcp")) return reply.code(400).send({ error: "credential_usage_mismatch", expected: "model", credentialId: credential.id });
-    }
     const missingCredential = (parsed.data.mcpServers ?? []).find((binding) => binding.credentialId && !visible<Credential>(request, binding.credentialId));
     if (missingCredential) return reply.code(400).send({ error: "credential_not_found", credentialId: missingCredential.credentialId });
-    const wrongMcpCredential = (parsed.data.mcpServers ?? []).map((binding) => binding.credentialId ? visible<Credential>(request, binding.credentialId) : undefined).find((credential) => credential?.usage === "model");
+    const wrongMcpCredential = (parsed.data.mcpServers ?? []).map((binding) => binding.credentialId ? visible<Credential>(request, binding.credentialId) : undefined).find((credential) => credential?.credentialType === "environment");
     if (wrongMcpCredential) return reply.code(400).send({ error: "credential_usage_mismatch", expected: "mcp", credentialId: wrongMcpCredential.id });
+    const mismatchedMcpCredential = (parsed.data.mcpServers ?? []).find((binding) => {
+      const credential = binding.credentialId ? visible<Credential>(request, binding.credentialId) : undefined;
+      return credential && credential.credentialType !== "environment" && credential.mcpServer.id !== binding.id;
+    });
+    if (mismatchedMcpCredential) return reply.code(400).send({ error: "credential_server_mismatch", bindingId: mismatchedMcpCredential.id });
     const baseAgent = parsed.data.baseAgent ?? defaultRuntimeProfileId;
     if (!store.get<RuntimeProfile>(baseAgent, "system")?.enabled) return reply.code(400).send({ error: "runtime_profile_not_found", baseAgent });
     let resolvedModel: z.infer<typeof modelInput>;
@@ -609,15 +656,15 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
       .map((id) => visible<Agent>(request, id))
       .find((candidate) => candidate && candidate.subAgentIds.length > 0);
     if (nestedSubAgent) return reply.code(400).send({ error: "nested_multi_agent_not_allowed", agentId: nestedSubAgent.id });
-    if (patch.data.model?.credentialId) {
-      const credential = visible<Credential>(request, patch.data.model.credentialId);
-      if (!credential) return reply.code(400).send({ error: "model_credential_not_found", credentialId: patch.data.model.credentialId });
-      if (!["model", "generic"].includes(credential.usage ?? "mcp")) return reply.code(400).send({ error: "credential_usage_mismatch", expected: "model", credentialId: credential.id });
-    }
     const missingCredential = (patch.data.mcpServers ?? []).find((binding) => binding.credentialId && !visible<Credential>(request, binding.credentialId));
     if (missingCredential) return reply.code(400).send({ error: "credential_not_found", credentialId: missingCredential.credentialId });
-    const wrongMcpCredential = (patch.data.mcpServers ?? []).map((binding) => binding.credentialId ? visible<Credential>(request, binding.credentialId) : undefined).find((credential) => credential?.usage === "model");
+    const wrongMcpCredential = (patch.data.mcpServers ?? []).map((binding) => binding.credentialId ? visible<Credential>(request, binding.credentialId) : undefined).find((credential) => credential?.credentialType === "environment");
     if (wrongMcpCredential) return reply.code(400).send({ error: "credential_usage_mismatch", expected: "mcp", credentialId: wrongMcpCredential.id });
+    const mismatchedMcpCredential = (patch.data.mcpServers ?? []).find((binding) => {
+      const credential = binding.credentialId ? visible<Credential>(request, binding.credentialId) : undefined;
+      return credential && credential.credentialType !== "environment" && credential.mcpServer.id !== binding.id;
+    });
+    if (mismatchedMcpCredential) return reply.code(400).send({ error: "credential_server_mismatch", bindingId: mismatchedMcpCredential.id });
     if (patch.data.baseAgent && !store.get<RuntimeProfile>(patch.data.baseAgent, "system")?.enabled) return reply.code(400).send({ error: "runtime_profile_not_found", baseAgent: patch.data.baseAgent });
     const cleanPatch = Object.fromEntries(Object.entries(patch.data).filter(([, value]) => value !== undefined)) as Partial<Agent>;
     if (patch.data.model) {
@@ -645,16 +692,23 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
 
   app.post("/v1/environments", async (request, reply) => {
     const parsed = baseInput.extend({
-      packages: z.array(z.string()).optional(),
-      variables: z.array(z.object({ key: z.string(), value: z.string(), secret: z.boolean() })).optional(),
+      dependencies: z.array(environmentDependencyInput).max(50).optional(),
+      variables: z.array(environmentVariableInput).max(20).optional(),
+      initializationScript: z.string().max(50_000).optional(),
+      credentialIds: z.array(z.string()).max(20).optional(),
       networkAllowlist: z.array(z.string()).optional(),
       filesystemMode: z.enum(["read-only", "read-write", "read-write-no-delete"]).optional()
     }).safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
-    if (parsed.data.variables?.some((variable) => variable.secret)) return reply.code(400).send({ error: "environment_secret_not_allowed", use: "vault_credential_binding" });
+    const credentials = (parsed.data.credentialIds ?? []).map((id) => visible<Credential>(request, id));
+    if (credentials.some((credential) => credential?.credentialType !== "environment")) {
+      return reply.code(400).send({ error: "environment_credential_required" });
+    }
     return reply.code(201).send(createFor<Environment>(request, "environment", {
       kind: "environment", name: parsed.data.name, description: parsed.data.description,
-      packages: parsed.data.packages ?? [], variables: parsed.data.variables ?? [],
+      dependencies: parsed.data.dependencies ?? [], variables: parsed.data.variables ?? [],
+      initializationScript: parsed.data.initializationScript ?? "",
+      credentialIds: parsed.data.credentialIds ?? [],
       networkAllowlist: parsed.data.networkAllowlist ?? [], filesystemMode: parsed.data.filesystemMode ?? "read-write-no-delete"
     }));
   });
@@ -663,13 +717,18 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
     const environment = visible<Environment>(request, request.params.id);
     if (!environment) return reply.code(404).send({ error: "not_found" });
     const parsed = baseInput.partial().extend({
-      packages: z.array(z.string()).optional(),
-      variables: z.array(z.object({ key: z.string().min(1), value: z.string(), secret: z.boolean() })).optional(),
+      dependencies: z.array(environmentDependencyInput).max(50).optional(),
+      variables: z.array(environmentVariableInput).max(20).optional(),
+      initializationScript: z.string().max(50_000).optional(),
+      credentialIds: z.array(z.string()).max(20).optional(),
       networkAllowlist: z.array(z.string()).optional(),
       filesystemMode: z.enum(["read-only", "read-write", "read-write-no-delete"]).optional()
     }).safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
-    if (parsed.data.variables?.some((variable) => variable.secret)) return reply.code(400).send({ error: "environment_secret_not_allowed", use: "vault_credential_binding" });
+    const credentials = (parsed.data.credentialIds ?? []).map((id) => visible<Credential>(request, id));
+    if (credentials.some((credential) => credential?.credentialType !== "environment")) {
+      return reply.code(400).send({ error: "environment_credential_required" });
+    }
     return store.update<Environment>(environment.id, parsed.data as Partial<Environment>);
   });
 
@@ -688,21 +747,42 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
     return store.update<Vault>(vault.id, cleanPatch);
   });
 
+  const mcpServerInput = z.object({
+    id: z.string().min(1).max(160),
+    name: z.string().min(1).max(160),
+    url: z.string().url()
+  });
+  const mcpStaticCredentialInput = baseInput.extend({
+    credentialType: z.literal("mcp-static"), vaultId: z.string(), mcpServer: mcpServerInput,
+    secret: z.string().min(1)
+  });
+  const mcpOAuthCredentialInput = baseInput.extend({
+    credentialType: z.literal("mcp-oauth"), vaultId: z.string(), mcpServer: mcpServerInput,
+    secret: z.string().optional().default(""), clientId: z.string().optional(), clientSecret: z.string().optional(),
+    tokenUrl: z.string().url().optional(), scopes: z.array(z.string()).optional(), expiresAt: z.string().datetime().optional()
+  });
+  const mcpCredentialInput = z.discriminatedUnion("credentialType", [mcpStaticCredentialInput, mcpOAuthCredentialInput]);
+  const validatedMcpCredentialInput = z.discriminatedUnion("credentialType", [
+    mcpStaticCredentialInput.extend({ validationReceipt: z.string().min(32) }),
+    mcpOAuthCredentialInput.extend({ validationReceipt: z.string().min(32) })
+  ]);
+  const validationReceipts = new Map<string, { fingerprint: string; expiresAt: number }>();
+  const credentialFingerprint = (value: Record<string, unknown>) => {
+    const { validationReceipt: _receipt, ...credential } = value;
+    return createHash("sha256").update(JSON.stringify(credential)).digest("hex");
+  };
+  const environmentCredentialInput = baseInput.extend({
+    credentialType: z.literal("environment"), vaultId: z.string(),
+    variableName: z.string().min(1).max(120).regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
+    secret: z.string().min(1), egressPolicy: z.enum(["restricted", "unrestricted"]),
+    allowedDomains: z.array(z.string().min(1).max(253)).max(50).optional().default([])
+  });
+
   app.post("/v1/credentials/validate", async (request, reply) => {
-    const parsed = z.object({
-      serverUrl: z.string().url(),
-      usage: z.enum(["mcp", "model", "generic"]).optional().default("mcp"),
-      authType: z.enum(["bearer", "oauth"]),
-      secret: z.string().optional(),
-      tokenUrl: z.string().url().optional(),
-      clientId: z.string().optional(),
-      clientSecret: z.string().optional(),
-      scopes: z.array(z.string()).optional()
-    }).safeParse(request.body);
+    const parsed = mcpCredentialInput.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
-    if (parsed.data.usage === "model" && principalFor(request).role !== "admin") return reply.code(403).send({ error: "model_credentials_are_admin_managed" });
     try {
-      const token = parsed.data.authType === "oauth" && parsed.data.tokenUrl && parsed.data.clientId && parsed.data.clientSecret
+      const token = parsed.data.credentialType === "mcp-oauth" && parsed.data.tokenUrl && parsed.data.clientId && parsed.data.clientSecret
         ? (await fetchClientCredentialsToken({
             tokenUrl: parsed.data.tokenUrl,
             clientId: parsed.data.clientId,
@@ -710,56 +790,84 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
             ...(parsed.data.scopes ? { scopes: parsed.data.scopes } : {})
           })).accessToken
         : parsed.data.secret;
-      const modelValidation = parsed.data.usage === "model";
-      const response = await fetch(modelValidation ? `${parsed.data.serverUrl.replace(/\/$/, "")}/models` : parsed.data.serverUrl, {
-        method: modelValidation ? "GET" : "POST",
+      const response = await fetch(parsed.data.mcpServer.url, {
+        method: "POST",
         headers: {
-          ...(modelValidation ? {} : { "content-type": "application/json", accept: "application/json, text/event-stream" }),
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
           ...(token ? { authorization: `Bearer ${token}` } : {})
         },
-        ...(modelValidation ? {} : { body: JSON.stringify({ jsonrpc: "2.0", id: "snowmountain-validation", method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "snowmountain-ark", version: "0.2.0" } } }) }),
+        body: JSON.stringify({ jsonrpc: "2.0", id: "snowmountain-validation", method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "snowmountain-ark", version: "0.3.0" } } }),
         signal: AbortSignal.timeout(10_000)
       });
-      return { valid: response.ok, status: response.status, checkedAt: new Date().toISOString() };
+      if (!response.ok) return { valid: false, status: response.status, checkedAt: new Date().toISOString() };
+      const validationReceipt = randomBytes(32).toString("base64url");
+      const now = Date.now();
+      for (const [receipt, entry] of validationReceipts) if (entry.expiresAt <= now) validationReceipts.delete(receipt);
+      validationReceipts.set(validationReceipt, { fingerprint: credentialFingerprint(parsed.data), expiresAt: now + 5 * 60_000 });
+      return { valid: true, status: response.status, checkedAt: new Date().toISOString(), validationReceipt };
     } catch (error) {
       return reply.code(422).send({ valid: false, error: error instanceof Error ? error.message : String(error) });
     }
   });
 
   app.post("/v1/credentials", async (request, reply) => {
-    const parsed = baseInput.extend({
-      vaultId: z.string(), serverUrl: z.string().url(), authType: z.enum(["bearer", "oauth"]),
-      usage: z.enum(["mcp", "model", "generic"]).optional().default("mcp"),
-      secret: z.string().optional().default(""), mcpServerId: z.string().optional(), mcpServerName: z.string().optional(),
-      clientId: z.string().optional(), clientSecret: z.string().optional(), tokenUrl: z.string().url().optional(),
-      scopes: z.array(z.string()).optional(), expiresAt: z.string().datetime().optional(),
-      validated: z.boolean().optional().default(false)
-    }).safeParse(request.body);
-    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
-    if (parsed.data.usage === "model" && principalFor(request).role !== "admin") return reply.code(403).send({ error: "model_credentials_are_admin_managed" });
-    if (!visible<Vault>(request, parsed.data.vaultId)) return reply.code(400).send({ error: "vault_not_found" });
-    const credential = createFor<Credential>(request, "credential", {
-      kind: "credential", name: parsed.data.name, description: parsed.data.description,
-      vaultId: parsed.data.vaultId, usage: parsed.data.usage, serverUrl: parsed.data.serverUrl, authType: parsed.data.authType,
-      secretCiphertext: sealSecret(parsed.data.secret || "oauth-pending"),
-      mcpServerId: parsed.data.mcpServerId, mcpServerName: parsed.data.mcpServerName,
-      clientId: parsed.data.clientId,
-      clientSecretCiphertext: parsed.data.clientSecret ? sealSecret(parsed.data.clientSecret) : undefined,
-      tokenUrl: parsed.data.tokenUrl,
-      scopes: parsed.data.scopes,
-      expiresAt: parsed.data.expiresAt,
-      validationStatus: parsed.data.validated ? "valid" : "unvalidated",
-      lastValidatedAt: parsed.data.validated ? new Date().toISOString() : undefined
+    const environmentParsed = environmentCredentialInput.safeParse(request.body);
+    const mcpParsed = validatedMcpCredentialInput.safeParse(request.body);
+    if (!environmentParsed.success && !mcpParsed.success) return reply.code(400).send({ error: "invalid_credential" });
+    if (environmentParsed.success) {
+      const data = environmentParsed.data;
+      if (!visible<Vault>(request, data.vaultId)) return reply.code(400).send({ error: "vault_not_found" });
+      const credential = createFor<EnvironmentCredential>(request, "credential", {
+        kind: "credential", name: data.name, description: data.description, vaultId: data.vaultId,
+        secretCiphertext: sealSecret(data.secret), validationStatus: "valid", lastValidatedAt: new Date().toISOString(),
+        credentialType: "environment",
+        variableName: data.variableName,
+        egressPolicy: data.egressPolicy,
+        allowedDomains: data.egressPolicy === "restricted" ? data.allowedDomains : []
+      });
+      return reply.code(201).send(sanitize(credential));
+    }
+
+    if (!mcpParsed.success) return reply.code(400).send({ error: "invalid_credential" });
+    const data = mcpParsed.data;
+    if (!visible<Vault>(request, data.vaultId)) return reply.code(400).send({ error: "vault_not_found" });
+    const receipt = validationReceipts.get(data.validationReceipt);
+    validationReceipts.delete(data.validationReceipt);
+    if (!receipt || receipt.expiresAt <= Date.now() || receipt.fingerprint !== credentialFingerprint(data)) {
+      return reply.code(400).send({ error: "credential_validation_required" });
+    }
+    const base = {
+      kind: "credential" as const, name: data.name, description: data.description, vaultId: data.vaultId,
+      secretCiphertext: sealSecret(data.secret), validationStatus: "valid" as const, lastValidatedAt: new Date().toISOString()
+    };
+    if (data.credentialType === "mcp-static") {
+      const credential = createFor<McpStaticCredential>(request, "credential", {
+        ...base,
+        credentialType: "mcp-static",
+        mcpServer: data.mcpServer
+      });
+      return reply.code(201).send(sanitize(credential));
+    }
+    const credential = createFor<McpOAuthCredential>(request, "credential", {
+      ...base,
+      credentialType: "mcp-oauth",
+      mcpServer: data.mcpServer,
+      clientId: data.clientId,
+      clientSecretCiphertext: data.clientSecret ? sealSecret(data.clientSecret) : undefined,
+      tokenUrl: data.tokenUrl,
+      scopes: data.scopes,
+      expiresAt: data.expiresAt
     });
     return reply.code(201).send(sanitize(credential));
   });
 
   app.post("/v1/memory-stores", async (request, reply) => {
-    const parsed = baseInput.extend({ content: z.string().optional() }).safeParse(request.body);
+    const parsed = baseInput.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
     return reply.code(201).send(createFor<MemoryStore>(request, "memory-store", {
       kind: "memory-store", name: parsed.data.name, description: parsed.data.description,
-      memories: parsed.data.content ? [{ id: createId("mem"), title: parsed.data.name, content: parsed.data.content, tags: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }] : []
+      files: []
     }));
   });
 
@@ -772,39 +880,41 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
     return store.update<MemoryStore>(memoryStore.id, cleanPatch);
   });
 
-  app.post<{ Params: { id: string } }>("/v1/memory-stores/:id/memories", async (request, reply) => {
+  app.post<{ Params: { id: string } }>("/v1/memory-stores/:id/files", async (request, reply) => {
     const memoryStore = visible<MemoryStore>(request, request.params.id);
     if (!memoryStore) return reply.code(404).send({ error: "not_found" });
-    const parsed = z.object({ title: z.string().min(1).max(200), content: z.string().min(1).max(100_000), tags: z.array(z.string()).max(20).optional() }).safeParse(request.body);
+    const parsed = z.object({ path: memoryPathInput, content: z.string().min(1).max(100_000) }).safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+    if (memoryStore.files.some((file) => file.path === parsed.data.path)) return reply.code(409).send({ error: "memory_path_exists" });
     const now = new Date().toISOString();
-    const memory = { id: createId("mem"), ...parsed.data, tags: parsed.data.tags ?? [], createdAt: now, updatedAt: now };
-    store.update<MemoryStore>(memoryStore.id, { memories: [...memoryStore.memories, memory] });
-    return reply.code(201).send(memory);
+    const file = { id: createId("memfile"), ...parsed.data, createdAt: now, updatedAt: now };
+    store.update<MemoryStore>(memoryStore.id, { files: [...memoryStore.files, file] });
+    return reply.code(201).send(file);
   });
 
-  app.patch<{ Params: { id: string; memoryId: string } }>("/v1/memory-stores/:id/memories/:memoryId", async (request, reply) => {
+  app.patch<{ Params: { id: string; fileId: string } }>("/v1/memory-stores/:id/files/:fileId", async (request, reply) => {
     const memoryStore = visible<MemoryStore>(request, request.params.id);
     if (!memoryStore) return reply.code(404).send({ error: "not_found" });
-    const parsed = z.object({ title: z.string().min(1).max(200).optional(), content: z.string().min(1).max(100_000).optional(), tags: z.array(z.string()).max(20).optional() }).safeParse(request.body);
+    const parsed = z.object({ path: memoryPathInput.optional(), content: z.string().min(1).max(100_000).optional() }).safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+    if (parsed.data.path && memoryStore.files.some((file) => file.id !== request.params.fileId && file.path === parsed.data.path)) return reply.code(409).send({ error: "memory_path_exists" });
     let found = false;
-    const memoryPatch = Object.fromEntries(Object.entries(parsed.data).filter(([, value]) => value !== undefined));
-    const memories = memoryStore.memories.map((memory) => {
-      if (memory.id !== request.params.memoryId) return memory;
+    const filePatch = Object.fromEntries(Object.entries(parsed.data).filter(([, value]) => value !== undefined));
+    const files = memoryStore.files.map((file) => {
+      if (file.id !== request.params.fileId) return file;
       found = true;
-      return { ...memory, ...memoryPatch, updatedAt: new Date().toISOString() };
+      return { ...file, ...filePatch, updatedAt: new Date().toISOString() };
     });
-    if (!found) return reply.code(404).send({ error: "memory_not_found" });
-    return store.update<MemoryStore>(memoryStore.id, { memories });
+    if (!found) return reply.code(404).send({ error: "memory_file_not_found" });
+    return store.update<MemoryStore>(memoryStore.id, { files });
   });
 
-  app.delete<{ Params: { id: string; memoryId: string } }>("/v1/memory-stores/:id/memories/:memoryId", async (request, reply) => {
+  app.delete<{ Params: { id: string; fileId: string } }>("/v1/memory-stores/:id/files/:fileId", async (request, reply) => {
     const memoryStore = visible<MemoryStore>(request, request.params.id);
     if (!memoryStore) return reply.code(404).send({ error: "not_found" });
-    const memories = memoryStore.memories.filter((memory) => memory.id !== request.params.memoryId);
-    if (memories.length === memoryStore.memories.length) return reply.code(404).send({ error: "memory_not_found" });
-    store.update<MemoryStore>(memoryStore.id, { memories });
+    const files = memoryStore.files.filter((file) => file.id !== request.params.fileId);
+    if (files.length === memoryStore.files.length) return reply.code(404).send({ error: "memory_file_not_found" });
+    store.update<MemoryStore>(memoryStore.id, { files });
     return { deleted: true };
   });
 
@@ -829,11 +939,12 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
     const session = createFor<Session>(request, "session", {
       kind: "session", name: parsed.data.name, description: parsed.data.description,
       agentId: parsed.data.agentId, environmentId: parsed.data.environmentId,
+      environmentSnapshot: environment,
       memoryStoreIds: parsed.data.memoryStoreIds ?? [], status: "idle", inputTokens: 0, outputTokens: 0,
       cacheReadTokens: 0, cacheWriteTokens: 0,
       workspacePath: "/workspace", resourceConfig: parsed.data.resourceConfig ?? defaultResourceConfig
     });
-    await sandbox.provision(session.id);
+    await sandbox.provision(session, session.environmentSnapshot, environmentSecretValues(store, session.environmentSnapshot));
     store.appendEvent(session.id, "status", { status: "idle", content: "Session initialized" });
     return reply.code(201).send(session);
   });
@@ -1018,14 +1129,14 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
     ]
   }));
 
-  app.get("/v1/dependencies", async (request) => ({ edges: dependencyEdges(store, tenantScope(request)) }));
+  app.get("/v1/dependencies", { preHandler: requireAdmin }, async (request) => ({ edges: dependencyEdges(store, tenantScope(request)) }));
 
-  app.get("/v1/market/catalog", async () => {
+  app.get("/v1/market/catalog", { preHandler: requireAdmin }, async () => {
     try {
       const response = await fetch(config.marketIndexUrl, { signal: AbortSignal.timeout(5_000) });
       if (!response.ok) throw new Error(`Market returned ${response.status}`);
       const payload = await response.json() as MarketCatalog;
-      if (!new Set(["snowmountain-market-catalog/v1", "snowmountain-market-catalog/v2"]).has(payload.format ?? "") || !Array.isArray(payload.items)) throw new Error("Market returned an invalid catalog");
+      if (payload.format !== "snowmountain-market-catalog/v3" || !Array.isArray(payload.items)) throw new Error("Market returned an invalid catalog");
       return { ...payload, source: config.marketPublicUrl, endpoint: config.marketIndexUrl, offline: false };
     } catch (error) {
       app.log.warn({ error }, "Market catalog unavailable");

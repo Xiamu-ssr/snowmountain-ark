@@ -1,4 +1,4 @@
-import type { Agent, Credential, McpServerBinding } from "@snowmountain/contracts";
+import type { Agent, Credential, McpOAuthCredential, McpServerBinding } from "@snowmountain/contracts";
 import { Store } from "./db.js";
 import { openSecret, sealSecret } from "./vault.js";
 
@@ -108,19 +108,26 @@ export class McpProxy {
   }
 
   private async accessToken(credential: Credential): Promise<string> {
+    if (credential.credentialType === "environment") {
+      throw new Error(`Environment Credential ${credential.id} cannot authenticate an MCP Server`);
+    }
     const current = openSecret(credential.secretCiphertext);
-    if (credential.authType === "bearer") return current;
+    if (credential.credentialType === "mcp-static") return current;
     if (current && current !== "oauth-pending" && (!credential.expiresAt || Date.parse(credential.expiresAt) > Date.now() + 60_000)) return current;
     const inFlight = this.refreshes.get(credential.id);
     if (inFlight) return inFlight;
-    if (!credential.tokenUrl || !credential.clientId || !credential.clientSecretCiphertext) {
+    const tokenUrl = credential.tokenUrl;
+    const clientId = credential.clientId;
+    const clientSecretCiphertext = credential.clientSecretCiphertext;
+    if (!tokenUrl || !clientId || !clientSecretCiphertext) {
       throw new Error(`OAuth Credential ${credential.id} has expired and cannot refresh without token URL, client ID and client secret`);
     }
+    const oauth = credential as McpOAuthCredential;
     const refresh = fetchClientCredentialsToken({
-      tokenUrl: credential.tokenUrl,
-      clientId: credential.clientId,
-      clientSecret: openSecret(credential.clientSecretCiphertext),
-      ...(credential.scopes ? { scopes: credential.scopes } : {})
+      tokenUrl,
+      clientId,
+      clientSecret: openSecret(clientSecretCiphertext),
+      ...(oauth.scopes ? { scopes: oauth.scopes } : {})
     }).then(({ accessToken, expiresAt }) => {
       this.store.update<Credential>(credential.id, {
         secretCiphertext: sealSecret(accessToken),
@@ -142,6 +149,8 @@ export class McpProxy {
     if (!binding.credentialId) return headers;
     const credential = this.store.get<Credential>(binding.credentialId);
     if (!credential) throw new Error(`Credential not found: ${binding.credentialId}`);
+    if (credential.credentialType === "environment") throw new Error(`Credential ${credential.id} is not an MCP Credential`);
+    if (credential.mcpServer.id !== binding.id) throw new Error(`Credential ${credential.id} belongs to a different MCP Server`);
     const secret = await this.accessToken(credential);
     if (secret && secret !== "oauth-pending") headers.authorization = `Bearer ${secret}`;
     return headers;

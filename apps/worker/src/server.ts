@@ -8,7 +8,7 @@ async function main(): Promise<void> {
     token: process.env.SANDBOX_WORKER_TOKEN ?? "",
     dataDir: resolve(process.env.WORKER_DATA_DIR ?? "/data"),
     hostDataDir: process.env.SANDBOX_HOST_DATA_DIR,
-    image: process.env.SANDBOX_IMAGE ?? "alpine:3.20",
+    image: process.env.SANDBOX_IMAGE ?? "node:24-bookworm-slim",
     driver: "docker",
     logger: true
   });

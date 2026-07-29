@@ -7,6 +7,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import type { Agent, Credential, MarketEntry, McpServerBinding, ModelCatalogItem, PermissionMode, RuntimeProfile, Session, ToolName } from "@snowmountain/contracts";
 import { defaultToolPolicies } from "@snowmountain/contracts";
 import { api } from "../api";
+import { useAuth } from "../components/Auth";
 import { EmptyState, ErrorBanner, Loading, Modal, PageHeader, Status, StepTitle, Toolbar } from "../components/UI";
 
 const toolDescriptions: Record<ToolName, string> = {
@@ -49,6 +50,7 @@ export function AgentsPage() {
 }
 
 type CapabilityTab = "skills" | "tools" | "agents" | "mcps";
+type McpCredentialOption = Exclude<Credential, { credentialType: "environment" }>;
 
 function modelConfig(item: ModelCatalogItem) {
   return {
@@ -66,6 +68,7 @@ function modelConfig(item: ModelCatalogItem) {
 }
 
 export function AgentCreatePage() {
+  const auth = useAuth();
   const navigate = useNavigate();
   const [tab, setTab] = useState<CapabilityTab>("skills");
   const [name, setName] = useState("");
@@ -81,17 +84,17 @@ export function AgentCreatePage() {
   const [market, setMarket] = useState<MarketEntry[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [localAgents, setLocalAgents] = useState<Agent[]>([]);
-  const [credentials, setCredentials] = useState<Credential[]>([]);
+  const [credentials, setCredentials] = useState<McpCredentialOption[]>([]);
   const [selectedLocalAgents, setSelectedLocalAgents] = useState<string[]>([]);
   const [mcpServers, setMcpServers] = useState<McpServerBinding[]>([]);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     void Promise.all([api.modelCatalog(), api.runtimeProfiles()]).then(([modelResult, runtimeResult]) => { setModels(modelResult.items); setSelectedModelId(modelResult.items[0]?.id ?? ""); setRuntimes(runtimeResult.items); setSelectedRuntimeId(runtimeResult.items.find((runtime) => runtime.default)?.id ?? runtimeResult.items[0]?.id ?? ""); }).catch((reason: Error) => setError(reason.message));
-    void Promise.all([api.market(), api.list<Agent>("agents"), api.list<Credential>("credentials")]).then(([catalog, agents, credentialResult]) => { setMarket(catalog.items); setLocalAgents(agents.items.filter((agent) => agent.subAgentIds.length === 0)); setCredentials(credentialResult.items); }).catch((reason: Error) => setError(reason.message));
+    void Promise.all([auth.role === "admin" ? api.market() : Promise.resolve({ items: [] }), api.list<Agent>("agents"), api.list<Credential>("credentials")]).then(([catalog, agents, credentialResult]) => { setMarket(catalog.items); setLocalAgents(agents.items.filter((agent) => agent.subAgentIds.length === 0)); setCredentials(credentialResult.items.filter((credential): credential is McpCredentialOption => credential.credentialType !== "environment")); }).catch((reason: Error) => setError(reason.message));
   }, []);
 
-  const relevantMarket = market.filter((item) => item.type === (tab === "skills" ? "skill" : tab === "mcps" ? "mcp" : tab === "agents" ? "agent" : "tool"));
+  const relevantMarket = market.filter((item) => item.type === (tab === "skills" ? "skill" : tab === "mcps" ? "mcp" : "cli"));
   const toggle = (id: string) => setSelected((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
   const toggleLocalAgent = (id: string) => setSelectedLocalAgents((current) => current.includes(id) ? current.filter((item) => item !== id) : current.length < 20 ? [...current, id] : current);
   const addMcp = () => setMcpServers((current) => current.length >= 20 ? current : [...current, { id: `manual-${crypto.randomUUID()}`, name: "", url: "", permission: "approval", source: "manual" }]);
@@ -111,7 +114,7 @@ export function AgentCreatePage() {
         skillIds: byType("skill"),
         mcpIds: byType("mcp"),
         mcpServers: mcpServers.filter((binding) => binding.name && binding.url),
-        subAgentIds: [...selectedLocalAgents, ...byType("agent")]
+        subAgentIds: selectedLocalAgents
       });
       navigate(`/agents/${agent.id}`);
     } catch (reason) {
@@ -136,14 +139,14 @@ export function AgentCreatePage() {
 
       <StepTitle number="04" title="能力扩展" description="本地内置工具与 Market 能力在同一个配置面中，但权限来源和运行边界分别展示。" />
       <div className="capability-tabs">
-        {(["skills", "tools", "agents", "mcps"] as CapabilityTab[]).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item === "agents" ? "Multi Agents" : item.toUpperCase()}<span>{item === "tools" ? Object.keys(toolPolicies).length : market.filter((entry) => entry.type === (item === "skills" ? "skill" : item === "mcps" ? "mcp" : item === "agents" ? "agent" : "tool") && selected.includes(entry.id)).length}</span></button>)}
+        {(["skills", "tools", "agents", "mcps"] as CapabilityTab[]).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item === "agents" ? "Multi Agents" : item.toUpperCase()}<span>{item === "tools" ? Object.keys(toolPolicies).length : item === "agents" ? selectedLocalAgents.length : market.filter((entry) => entry.type === (item === "skills" ? "skill" : "mcp") && selected.includes(entry.id)).length}</span></button>)}
       </div>
       {tab === "tools" && <div className="tool-list">
         {(Object.keys(toolDescriptions) as ToolName[]).map((tool) => <div className="tool-row" key={tool}><span className="tool-icon"><Wrench size={15} /></span><div><strong>{tool}</strong><small>{toolDescriptions[tool]}</small></div><label className="switch"><input type="checkbox" checked={toolPolicies[tool] !== "deny"} onChange={(event) => setToolPolicies((value) => ({ ...value, [tool]: event.target.checked ? "workspace" : "deny" }))} /><span /></label><select value={toolPolicies[tool]} onChange={(event) => setToolPolicies((value) => ({ ...value, [tool]: event.target.value as PermissionMode }))}><option value="full">完全访问</option><option value="workspace">工作区内</option><option value="approval">请求批准</option><option value="deny">禁用</option></select></div>)}
       </div>}
       {tab === "skills" && <MarketCapabilityPicker items={relevantMarket} selectedIds={selected} onToggle={toggle} emptyTitle="Market 暂无 Skill" emptyDescription="雪山 Market 的 Git catalog 会在这里作为可选能力来源。" />}
-      {tab === "agents" && <div className="market-picker"><div className="picker-section"><h3>组织内 Agent</h3>{localAgents.map((candidate) => <button type="button" key={candidate.id} onClick={() => toggleLocalAgent(candidate.id)} className={`market-pick-card ${selectedLocalAgents.includes(candidate.id) ? "selected" : ""}`}><span className="resource-icon violet"><Bot size={16} /></span><div><strong>{candidate.name} · V{candidate.version}</strong><p>{candidate.description}</p><small>最多 20 个；已是 Multi-Agent 的不可作为 subagent</small></div><span className="pick-indicator">{selectedLocalAgents.includes(candidate.id) ? "已添加" : "添加"}</span></button>)}</div>{relevantMarket.map((item) => <MarketPick key={item.id} item={item} selected={selected.includes(item.id)} onClick={() => toggle(item.id)} />)}</div>}
-      {tab === "mcps" && <div className="mcp-editor"><MarketCapabilityPicker items={relevantMarket} selectedIds={selected} onToggle={toggle} emptyTitle="Market 暂无 MCP" emptyDescription="可继续使用下方的手动 MCP binding。" /><div className="mcp-manual-head"><div><h3>手动输入 MCP</h3><p>配置 Streamable HTTP URL、调用策略和显式 Credential。</p></div><button className="button secondary" onClick={addMcp}><Plus size={14} />添加（{mcpServers.length}/20）</button></div>{mcpServers.map((binding, index) => <div className="mcp-row" key={binding.id}><input value={binding.name} onChange={(event) => updateMcp(index, { name: event.target.value })} placeholder="名称" /><input value={binding.url} onChange={(event) => updateMcp(index, { url: event.target.value })} placeholder="https://…/mcp" /><select value={binding.permission} onChange={(event) => updateMcp(index, { permission: event.target.value as McpServerBinding["permission"] })}><option value="full">完全访问</option><option value="approval">请求批准</option><option value="deny">禁用</option></select><select value={binding.credentialId ?? ""} onChange={(event) => updateMcp(index, { credentialId: event.target.value || undefined })}><option value="">无凭证</option>{credentials.filter((credential) => !credential.usage || ["mcp", "generic"].includes(credential.usage)).map((credential) => <option key={credential.id} value={credential.id}>{credential.name}</option>)}</select><button className="icon-button danger" onClick={() => setMcpServers((current) => current.filter((_, itemIndex) => itemIndex !== index))}><MoreHorizontal size={15} /></button></div>)}</div>}
+      {tab === "agents" && <div className="market-picker"><div className="picker-section"><h3>组织内 Agent</h3>{localAgents.map((candidate) => <button type="button" key={candidate.id} onClick={() => toggleLocalAgent(candidate.id)} className={`market-pick-card ${selectedLocalAgents.includes(candidate.id) ? "selected" : ""}`}><span className="resource-icon violet"><Bot size={16} /></span><div><strong>{candidate.name} · V{candidate.version}</strong><p>{candidate.description}</p><small>最多 20 个；已是 Multi-Agent 的不可作为 subagent</small></div><span className="pick-indicator">{selectedLocalAgents.includes(candidate.id) ? "已添加" : "添加"}</span></button>)}</div></div>}
+      {tab === "mcps" && <div className="mcp-editor"><MarketCapabilityPicker items={relevantMarket} selectedIds={selected} onToggle={toggle} emptyTitle="Market 暂无 MCP" emptyDescription="可继续使用下方的手动 MCP binding。" /><div className="mcp-manual-head"><div><h3>手动输入 MCP</h3><p>配置 Streamable HTTP URL、调用策略和显式 Credential。</p></div><button className="button secondary" onClick={addMcp}><Plus size={14} />添加（{mcpServers.length}/20）</button></div>{mcpServers.map((binding, index) => <div className="mcp-row" key={binding.id}><input value={binding.name} onChange={(event) => updateMcp(index, { name: event.target.value })} placeholder="名称" /><input value={binding.url} onChange={(event) => updateMcp(index, { url: event.target.value })} placeholder="https://…/mcp" /><select value={binding.permission} onChange={(event) => updateMcp(index, { permission: event.target.value as McpServerBinding["permission"] })}><option value="full">完全访问</option><option value="approval">请求批准</option><option value="deny">禁用</option></select><select value={binding.credentialId ?? ""} onChange={(event) => updateMcp(index, { credentialId: event.target.value || undefined })}><option value="">无凭证</option>{credentials.filter((credential) => credential.mcpServer.id === binding.id).map((credential) => <option key={credential.id} value={credential.id}>{credential.name}</option>)}</select><button className="icon-button danger" onClick={() => setMcpServers((current) => current.filter((_, itemIndex) => itemIndex !== index))}><MoreHorizontal size={15} /></button></div>)}</div>}
 
       <StepTitle number="05" title="高级参数" />
       <div className="advanced-row"><label>Base Agent <span>运行时 Harness Profile</span><select value={selectedRuntimeId} onChange={(event) => setSelectedRuntimeId(event.target.value)}>{runtimes.map((runtime) => <option value={runtime.id} key={runtime.id}>{runtime.id}{runtime.default ? " · 默认" : ""}</option>)}</select></label><div><span>费用预估</span><strong>{selectedModel?.provider === "mock" ? "本地运行 ¥0.00" : "按模型 Endpoint 计费"}</strong></div><ShieldCheck size={24} /></div>
@@ -154,11 +157,12 @@ export function AgentCreatePage() {
 }
 
 export function AgentEditPage() {
+  const auth = useAuth();
   const { id = "" } = useParams();
   const navigate = useNavigate();
   const [agent, setAgent] = useState<Agent>();
   const [agents, setAgents] = useState<Agent[]>([]);
-  const [credentials, setCredentials] = useState<Credential[]>([]);
+  const [credentials, setCredentials] = useState<McpCredentialOption[]>([]);
   const [market, setMarket] = useState<MarketEntry[]>([]);
   const [tab, setTab] = useState<CapabilityTab>("skills");
   const [name, setName] = useState("");
@@ -178,15 +182,15 @@ export function AgentEditPage() {
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    Promise.all([api.get<Agent>("agents", id), api.list<Agent>("agents"), api.list<Credential>("credentials"), api.market(), api.modelCatalog(), api.runtimeProfiles()])
+    Promise.all([api.get<Agent>("agents", id), api.list<Agent>("agents"), api.list<Credential>("credentials"), auth.role === "admin" ? api.market() : Promise.resolve({ items: [] }), api.modelCatalog(), api.runtimeProfiles()])
       .then(([current, allAgents, allCredentials, catalog, modelResult, runtimeResult]) => {
-        setAgent(current); setAgents(allAgents.items); setCredentials(allCredentials.items); setMarket(catalog.items);
+        setAgent(current); setAgents(allAgents.items); setCredentials(allCredentials.items.filter((credential): credential is McpCredentialOption => credential.credentialType !== "environment")); setMarket(catalog.items);
         setName(current.name); setDescription(current.description); setSystemPrompt(current.systemPrompt); setTags(current.tags.join(", "));
         setModels(modelResult.items); setSelectedModelId(modelResult.items.find((model) => model.endpointId === current.model.endpointId && model.name === current.model.name)?.id ?? modelResult.items.find((model) => model.name === current.model.name)?.id ?? "");
         setRuntimes(runtimeResult.items); setSelectedRuntimeId(current.baseAgent); setToolPolicies(current.toolPolicies);
         const marketIds = new Set(catalog.items.map((item) => item.id));
-        setSelectedMarket([...current.skillIds, ...current.mcpIds, ...current.subAgentIds].filter((value) => marketIds.has(value)));
-        setSelectedAgents(current.subAgentIds.filter((value) => !marketIds.has(value)));
+        setSelectedMarket([...current.skillIds, ...current.mcpIds].filter((value) => marketIds.has(value)));
+        setSelectedAgents(current.subAgentIds);
         setMcpServers(current.mcpServers ?? []);
       }).catch((reason: Error) => setError(reason.message));
   }, [id]);
@@ -205,7 +209,7 @@ export function AgentEditPage() {
       const next = await api.patch<Agent>("agents", id, {
         name, description, systemPrompt, tags: tags.split(",").map((value) => value.trim()).filter(Boolean),
         model: modelConfig(selectedModel), baseAgent: selectedRuntimeId,
-        skillIds: byType("skill"), mcpIds: byType("mcp"), subAgentIds: [...selectedAgents, ...byType("agent")],
+        skillIds: auth.role === "admin" ? byType("skill") : agent?.skillIds ?? [], mcpIds: auth.role === "admin" ? byType("mcp") : agent?.mcpIds ?? [], subAgentIds: selectedAgents,
         mcpServers: mcpServers.filter((binding) => binding.name && binding.url), toolPolicies
       });
       navigate(`/agents/${next.id}`);
@@ -213,7 +217,7 @@ export function AgentEditPage() {
     finally { setSaving(false); }
   };
   if (!agent && !error) return <Loading />;
-  const marketItems = market.filter((item) => item.type === (tab === "skills" ? "skill" : tab === "mcps" ? "mcp" : tab === "agents" ? "agent" : "tool"));
+  const marketItems = market.filter((item) => item.type === (tab === "skills" ? "skill" : tab === "mcps" ? "mcp" : "cli"));
   const localSubagents = agents.filter((candidate) => candidate.id !== id && candidate.subAgentIds.length === 0);
   const selectedModel = models.find((item) => item.id === selectedModelId);
   return <div className="page page-narrow">
@@ -226,9 +230,9 @@ export function AgentEditPage() {
       <StepTitle number="04" title="能力扩展" description="Market 条目、组织内子 Agent、内置工具和手动 MCP 在同一版本中固化。" />
       <div className="capability-tabs">{(["skills", "tools", "agents", "mcps"] as CapabilityTab[]).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item === "agents" ? "Multi Agents" : item.toUpperCase()}</button>)}</div>
       {tab === "tools" && <div className="tool-list">{(Object.keys(toolDescriptions) as ToolName[]).map((tool) => <div className="tool-row" key={tool}><span className="tool-icon"><Wrench size={15} /></span><div><strong>{tool}</strong><small>{toolDescriptions[tool]}</small></div><label className="switch"><input type="checkbox" checked={toolPolicies[tool] !== "deny"} onChange={(event) => setToolPolicies((value) => ({ ...value, [tool]: event.target.checked ? "workspace" : "deny" }))} /><span /></label><select value={toolPolicies[tool]} onChange={(event) => setToolPolicies((value) => ({ ...value, [tool]: event.target.value as PermissionMode }))}><option value="full">完全访问</option><option value="workspace">工作区内</option><option value="approval">请求批准</option><option value="deny">禁用</option></select></div>)}</div>}
-      {tab === "agents" && <div className="market-picker"><div className="picker-section"><h3>组织内 Agent</h3>{localSubagents.map((candidate) => <button type="button" key={candidate.id} onClick={() => toggleAgent(candidate.id)} className={`market-pick-card ${selectedAgents.includes(candidate.id) ? "selected" : ""}`}><span className="resource-icon violet"><Bot size={16} /></span><div><strong>{candidate.name} · V{candidate.version}</strong><p>{candidate.description}</p><small>已是 Multi-Agent 的 Agent 不可作为 subagent · 最多 20 个</small></div><span className="pick-indicator">{selectedAgents.includes(candidate.id) ? "已添加" : "添加"}</span></button>)}</div>{marketItems.map((item) => <MarketPick key={item.id} item={item} selected={selectedMarket.includes(item.id)} onClick={() => toggleMarket(item.id)} />)}</div>}
+      {tab === "agents" && <div className="market-picker"><div className="picker-section"><h3>组织内 Agent</h3>{localSubagents.map((candidate) => <button type="button" key={candidate.id} onClick={() => toggleAgent(candidate.id)} className={`market-pick-card ${selectedAgents.includes(candidate.id) ? "selected" : ""}`}><span className="resource-icon violet"><Bot size={16} /></span><div><strong>{candidate.name} · V{candidate.version}</strong><p>{candidate.description}</p><small>已是 Multi-Agent 的 Agent 不可作为 subagent · 最多 20 个</small></div><span className="pick-indicator">{selectedAgents.includes(candidate.id) ? "已添加" : "添加"}</span></button>)}</div></div>}
       {tab === "skills" && <MarketCapabilityPicker items={marketItems} selectedIds={selectedMarket} onToggle={toggleMarket} emptyTitle="暂无 Skill" emptyDescription="从雪山 Market 获取可审计 Skill manifest。" />}
-      {tab === "mcps" && <div className="mcp-editor"><MarketCapabilityPicker items={marketItems} selectedIds={selectedMarket} onToggle={toggleMarket} emptyTitle="Market 暂无 MCP" emptyDescription="可继续使用下方的手动 MCP binding。" /><div className="mcp-manual-head"><div><h3>手动输入 MCP</h3><p>名称、Streamable HTTP URL、调用策略与显式 Credential。</p></div><button className="button secondary" onClick={addMcp}><Plus size={14} />添加（{mcpServers.length}/20）</button></div>{mcpServers.map((binding, index) => <div className="mcp-row" key={binding.id}><input aria-label="MCP 名称" value={binding.name} onChange={(event) => updateMcp(index, { name: event.target.value })} placeholder="名称" /><input aria-label="MCP URL" value={binding.url} onChange={(event) => updateMcp(index, { url: event.target.value })} placeholder="https://…/mcp" /><select value={binding.permission} onChange={(event) => updateMcp(index, { permission: event.target.value as McpServerBinding["permission"] })}><option value="full">完全访问</option><option value="approval">请求批准</option><option value="deny">禁用</option></select><select value={binding.credentialId ?? ""} onChange={(event) => updateMcp(index, { credentialId: event.target.value || undefined })}><option value="">无凭证</option>{credentials.filter((credential) => !credential.usage || ["mcp", "generic"].includes(credential.usage)).map((credential) => <option key={credential.id} value={credential.id}>{credential.name}</option>)}</select><button className="icon-button danger" onClick={() => removeMcp(index)}><MoreHorizontal size={15} /></button></div>)}</div>}
+      {tab === "mcps" && <div className="mcp-editor"><MarketCapabilityPicker items={marketItems} selectedIds={selectedMarket} onToggle={toggleMarket} emptyTitle="Market 暂无 MCP" emptyDescription="可继续使用下方的手动 MCP binding。" /><div className="mcp-manual-head"><div><h3>手动输入 MCP</h3><p>名称、Streamable HTTP URL、调用策略与显式 Credential。</p></div><button className="button secondary" onClick={addMcp}><Plus size={14} />添加（{mcpServers.length}/20）</button></div>{mcpServers.map((binding, index) => <div className="mcp-row" key={binding.id}><input aria-label="MCP 名称" value={binding.name} onChange={(event) => updateMcp(index, { name: event.target.value })} placeholder="名称" /><input aria-label="MCP URL" value={binding.url} onChange={(event) => updateMcp(index, { url: event.target.value })} placeholder="https://…/mcp" /><select value={binding.permission} onChange={(event) => updateMcp(index, { permission: event.target.value as McpServerBinding["permission"] })}><option value="full">完全访问</option><option value="approval">请求批准</option><option value="deny">禁用</option></select><select value={binding.credentialId ?? ""} onChange={(event) => updateMcp(index, { credentialId: event.target.value || undefined })}><option value="">无凭证</option>{credentials.filter((credential) => credential.mcpServer.id === binding.id).map((credential) => <option key={credential.id} value={credential.id}>{credential.name}</option>)}</select><button className="icon-button danger" onClick={() => removeMcp(index)}><MoreHorizontal size={15} /></button></div>)}</div>}
       <StepTitle number="05" title="高级参数" /><label>Base Agent <span>可版本化 Harness Profile</span><select value={selectedRuntimeId} onChange={(event) => setSelectedRuntimeId(event.target.value)}>{runtimes.map((runtime) => <option key={runtime.id} value={runtime.id}>{runtime.id}{runtime.default ? " · 默认" : ""}</option>)}</select></label>
       <div className="sticky-actions"><button className="button secondary" onClick={() => navigate(`/agents/${id}`)}>取消</button><button className="button primary" onClick={() => void save()} disabled={saving || !name || !selectedModelId || !selectedRuntimeId}>{saving ? "保存中…" : `保存为 V${(agent?.version ?? 0) + 1}`}</button></div>
     </section>
@@ -245,7 +249,7 @@ function ModelPicker({ open, models, selectedId, onSelect, onClose }: { open: bo
 }
 
 function MarketPick({ item, selected, onClick }: { item: MarketEntry; selected: boolean; onClick(): void }) {
-  return <button type="button" onClick={onClick} className={`market-pick-card ${selected ? "selected" : ""}`}><span className="resource-icon aqua">{item.type === "skill" ? <Sparkles size={16} /> : item.type === "agent" ? <Bot size={16} /> : <Boxes size={16} />}</span><div><strong>{item.title}</strong><p>{item.description}</p><small>{item.version} · {item.permissions.join(" · ") || "无额外权限"}</small></div><span className="pick-indicator">{selected ? "已添加" : "添加"}</span></button>;
+  return <button type="button" onClick={onClick} className={`market-pick-card ${selected ? "selected" : ""}`}><span className="resource-icon aqua">{item.type === "skill" ? <Sparkles size={16} /> : <Boxes size={16} />}</span><div><strong>{item.title}</strong><p>{item.description}</p><small>{item.version} · {item.permissions.join(" · ") || "无额外权限"}</small></div><span className="pick-indicator">{selected ? "已添加" : "添加"}</span></button>;
 }
 
 const marketPageSize = 8;

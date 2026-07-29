@@ -8,15 +8,16 @@ import { Sandbox } from "../../api/src/sandbox.js";
 import { buildWorker } from "../src/app.js";
 
 const now = new Date().toISOString();
-const session: Session = {
-  id: "sesn-remote", kind: "session", name: "remote", description: "", createdAt: now, updatedAt: now,
-  agentId: "agent", agentVersion: 1, environmentId: "env", memoryStoreIds: [], status: "idle",
-  inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, workspacePath: "/workspace",
-  resourceConfig: { cpu: 1, memoryMiB: 512, maxRuntimeSeconds: 3600, networkMode: "full" }
-};
 const environment: Environment = {
   id: "env", kind: "environment", name: "env", description: "", createdAt: now, updatedAt: now,
-  packages: [], variables: [], networkAllowlist: [], filesystemMode: "read-write-no-delete"
+  dependencies: [], variables: [], initializationScript: "", credentialIds: [],
+  networkAllowlist: [], filesystemMode: "read-write-no-delete"
+};
+const session: Session = {
+  id: "sesn-remote", kind: "session", name: "remote", description: "", createdAt: now, updatedAt: now,
+  agentId: "agent", environmentId: "env", environmentSnapshot: environment, memoryStoreIds: [], status: "idle",
+  inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, workspacePath: "/workspace",
+  resourceConfig: { cpu: 1, memoryMiB: 512, maxRuntimeSeconds: 3600, networkMode: "full" }
 };
 
 test("keeps the API client separate from an authenticated Sandbox Worker", async () => {
@@ -26,16 +27,16 @@ test("keeps the API client separate from an authenticated Sandbox Worker", async
     await worker.listen({ host: "127.0.0.1", port: 0 });
     const address = worker.server.address();
     if (!address || typeof address === "string") throw new Error("Worker did not bind");
-    const denied = await worker.inject({ method: "POST", url: "/v1/provision", payload: { sessionId: session.id } });
+    const denied = await worker.inject({ method: "POST", url: "/v1/provision", payload: { session, environment, secretEnvironment: {} } });
     assert.equal(denied.statusCode, 401);
     const traversal = await worker.inject({
       method: "POST", url: "/v1/provision",
       headers: { authorization: "Bearer worker-secret" },
-      payload: { sessionId: "../../outside" }
+      payload: { session: { ...session, id: "../../outside" }, environment, secretEnvironment: {} }
     });
     assert.equal(traversal.statusCode, 400);
     const sandbox = new Sandbox({ dataDir: join(root, "client-unused"), driver: "remote", image: "unused", workerUrl: `http://127.0.0.1:${address.port}`, workerToken: "worker-secret" });
-    await sandbox.provision(session.id);
+    await sandbox.provision(session, environment);
     const write: ToolCall = { id: "write", name: "write", input: { file_path: "/workspace/probe.txt", content: "remote-worker" } };
     const read: ToolCall = { id: "read", name: "read", input: { file_path: "/workspace/probe.txt" } };
     await sandbox.execute(write, session, environment);

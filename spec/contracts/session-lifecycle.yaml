@@ -12,6 +12,7 @@ intent:
     - 每个 Session 内 Interaction 串行执行，持久队列跨进程重启恢复。
     - 被中断的副作用不会在重启后静默重放。
     - Session 只保存 agentId；每次 Interaction 解析 Agent 当前版本，历史实际版本写入事件。
+    - Session 创建时保存完整 Environment 快照；Environment 后续修改只影响新 Session。
   nonGoals:
     - 在没有显式重试的情况下重建被中断的模型或 Tool Call。
 knowledge:
@@ -39,6 +40,7 @@ contract:
     - { id: append-only-evidence, assertion: 每次状态转换都必须写入只追加的 Session 事件。 }
     - { id: no-silent-replay, assertion: 重启时仍在运行的 Job 必须转为失败，不得自动重放。 }
     - { id: agent-reference-only, assertion: Session 不固定 Agent Version；当前版本由 Agent 资源统一选择。 }
+    - { id: environment-snapshot, assertion: Session 固定创建时的 Environment 内容，运行时不得混用模板的后续修订。 }
 implementation:
   code:
     - apps/api/src/queue.ts
