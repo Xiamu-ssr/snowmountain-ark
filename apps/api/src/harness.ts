@@ -13,7 +13,7 @@ import { createId } from "./ids.js";
 import { McpProxy, type ExposedMcpTool } from "./mcp.js";
 import { decidePolicy } from "./policy.js";
 import { Sandbox } from "./sandbox.js";
-import type { AgentRuntime } from "./runtime.js";
+import type { RuntimeAdapter } from "./runtime.js";
 import { effectiveBuiltinTools } from "./tools.js";
 import { environmentSecretValues, openSecret, redactSecrets } from "./vault.js";
 
@@ -54,7 +54,13 @@ interface ApprovalWaiter {
   resolve(allowed: boolean): void;
 }
 
-export class Harness implements AgentRuntime {
+export class Harness implements RuntimeAdapter {
+  readonly manifest = {
+    engine: "snowmountain-harness" as const,
+    version: "2026-07-29",
+    capabilities: ["durable-session", "tool-loop", "mcp-proxy", "subagents", "approval", "sandbox-as-tool"] as const,
+    ownership: { session: "ark", events: "ark", workspace: "ark", secrets: "ark-proxy" } as const
+  };
   private readonly approvals = new Map<string, ApprovalWaiter>();
   private readonly controllers = new Map<string, AbortController>();
   private readonly mcp: McpProxy;

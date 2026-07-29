@@ -15,15 +15,17 @@ timestamp: 2026-07-14T21:30:00+08:00
 
 ## 当前事实
 
-- 雪山方舟目前使用自研的轻量 `Harness`。确定性模式不调用 LLM；另有一个 OpenAI-compatible Chat Completions 工具循环，但生产环境未配置模型凭证。因此当前线上演示不能被描述成 Claude Agent SDK 或 OpenCode 驱动。
+- 雪山方舟默认仍使用自研轻量 `Harness`。另有一个显式停用的 `OpenCode Headless Preview` Runtime Profile：它通过 `opencode serve` 与 `@opencode-ai/sdk` 验证外部 Session、模型循环和 compact 映射，不包含 DMG/TUI，也尚未成为线上默认运行时。
 - Sandbox 由独立 Worker 通过 Docker/runc 启动。每个 Session 拥有一个长生命周期容器和持久 `/workspace`；Environment 依赖先构建成按修订缓存的镜像，初始化脚本在容器首次创建时执行一次。容器默认使用普通 Docker bridge 出网，同时保留 `networkMode=deny`；只读根文件系统、删除 capabilities、启用 `no-new-privileges`，并限制 PID、CPU、内存和时长。它适合当前 beta 和受控租户，不应被宣传成敌对多租户的最终隔离边界。
-- Memory 是显式资源：Session 绑定 Memory Store，运行时读取，写入通过可审计 CRUD 完成。当前没有从对话自动抽取长期记忆，也没有实现上下文 compact。
+- Memory 是显式资源：Session 绑定 Memory Store，运行时读取，写入通过可审计 CRUD 完成。当前没有从对话自动抽取长期记忆；compact 仅在 OpenCode Preview 中由外部 runtime 生成并映射为方舟事件。
 
 ## 为什么运行时必须可替换
 
 Session 身份、事件、Policy、Vault、Sandbox 和 Memory 属于方舟控制面，不应被某个模型 SDK 反向拥有。运行时适配器只能消费这些端口并回写同一种事件契约。
 
-Claude Agent SDK 提供成熟的 Claude 工具循环，但偏 Claude 生态并运行在我们管理的进程中；Anthropic Managed Agents 则运行在 Anthropic 基础设施中，把它直接当底座会让雪山方舟退化成外部控制面的代理。OpenCode 更偏 provider-agnostic 的编码 Agent 服务，它的 TypeScript SDK 本质上是 Session/SSE REST 客户端，接入时同样要避免与方舟自身 Session 模型重复。
+OpenCode 更偏 provider-agnostic 的编码 Agent 服务。这里接入的是 headless Server 与 TypeScript SDK；SDK 本质上是 Session/SSE REST 客户端，DMG、TUI 和 Web 都只是可替换客户端，不属于方舟 runtime。
+
+第一阶段关闭 OpenCode 全部内置 Tool。OpenCode Server 的管理 API、Provider Credential 与 Tool 子进程默认不满足方舟的 Vault 隔离：若直接开放 shell，Agent 可能绕过方舟 Policy、Sandbox 和凭证代理。下一阶段必须建设方舟 Tool Bridge，让 OpenCode 只看见经过 Session 授权的代理 Tool。
 
 因此保留确定性 Harness 作为测试适配器，同时在统一 `AgentRuntime` 接口之后增加生产 SDK adapter，是比替换控制面更稳的路径。
 
@@ -77,4 +79,5 @@ Session 创建时会固化完整 Environment 快照。后续编辑依赖、变�
 - [gVisor documentation](https://gvisor.dev/docs/)
 - [gVisor performance guide](https://gvisor.dev/docs/architecture_guide/performance/)
 - [Firecracker](https://firecracker-microvm.github.io/)
-- [OpenCode SDK](https://github.com/anomalyco/opencode-sdk-js)
+- [OpenCode SDK](https://opencode.ai/docs/sdk/)
+- [OpenCode Server](https://opencode.ai/docs/server/)

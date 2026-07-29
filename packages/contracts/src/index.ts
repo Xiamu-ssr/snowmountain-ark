@@ -187,7 +187,7 @@ export interface ModelEndpoint extends BaseResource {
 
 export interface RuntimeProfile extends BaseResource {
   kind: "runtime-profile";
-  engine: "snowmountain-harness";
+  engine: "snowmountain-harness" | "opencode";
   version: string;
   default: boolean;
   enabled: boolean;
@@ -229,6 +229,12 @@ export interface Session extends BaseResource {
   startedAt?: string | undefined;
   stoppedAt?: string | undefined;
   lastError?: string | undefined;
+  runtimeBinding?: {
+    engine: RuntimeProfile["engine"];
+    externalSessionId?: string | undefined;
+    endpoint?: string | undefined;
+    version?: string | undefined;
+  } | undefined;
 }
 
 export type SessionEventType =
@@ -246,6 +252,7 @@ export type SessionEventType =
   | "mcp_result"
   | "subagent_use"
   | "subagent_result"
+  | "compaction"
   | "status"
   | "error";
 

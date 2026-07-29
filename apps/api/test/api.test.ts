@@ -243,9 +243,12 @@ test("publishes administrator-managed models and Runtime profiles to Agent creat
   const app = await buildApp({ databasePath: join(root, "test.db"), dataDir: root, seed: true });
   try {
     const models = (await app.inject({ method: "GET", url: "/v1/model-catalog" })).json<{ items: Array<{ id: string; endpointId: string; name: string; provider: string }> }>().items;
-    const runtimes = (await app.inject({ method: "GET", url: "/v1/runtime-profiles" })).json<{ items: Array<{ id: string; default: boolean }> }>().items;
+    const runtimes = (await app.inject({ method: "GET", url: "/v1/runtime-profiles" })).json<{ items: Array<{ id: string; engine: string; default: boolean; enabled: boolean }> }>().items;
     assert.ok(models.some((model) => model.name === "deterministic-local-harness"));
     assert.ok(runtimes.some((runtime) => runtime.default));
+    assert.ok(!runtimes.some((runtime) => runtime.engine === "opencode"), "disabled preview profiles must not be offered to Agent creators");
+    const adminRuntimes = (await app.inject({ method: "GET", url: "/v1/admin/runtime-profiles" })).json<{ items: Array<{ engine: string; enabled: boolean }> }>().items;
+    assert.ok(adminRuntimes.some((runtime) => runtime.engine === "opencode" && !runtime.enabled));
     const selected = models[0]!;
     const runtime = runtimes.find((item) => item.default)!;
     const agent = await app.inject({

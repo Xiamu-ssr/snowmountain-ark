@@ -81,6 +81,7 @@ function eventSummary(event: SessionEvent): string {
   if (event.type === "tool_result" || event.type === "mcp_result") return `${String(payload.name ?? payload.bindingId ?? "tool")} 已返回结果`;
   if (event.type === "model_request_start") return `${String(payload.model ?? "模型")} 开始推理`;
   if (event.type === "model_request_end") return `${String(payload.model ?? "模型")} · ${payload.inputTokens ?? 0} in / ${payload.outputTokens ?? 0} out · ${Number(payload.durationMs ?? 0).toLocaleString()} ms`;
+  if (event.type === "compaction") return `${String(payload.runtime ?? "Runtime")} 已压缩上下文${payload.automatic ? " · 自动" : ""}`;
   if (event.type === "policy") return `${String(payload.effect ?? "policy")} · ${String(payload.reason ?? "")}`;
   if (event.type === "status") return String(payload.status ?? payload.threadStatus ?? "状态变化");
   if (event.type === "approval_request") return "历史审批请求";
@@ -95,12 +96,12 @@ const eventIcons: Record<SessionEventType, typeof Activity> = {
   model_request_start: Activity, model_request_end: Code2,
   approval_request: Pause, approval_result: Check,
   mcp_use: TerminalSquare, mcp_result: Braces,
-  subagent_use: Bot, subagent_result: Bot
+  subagent_use: Bot, subagent_result: Bot, compaction: Braces
 };
 
 const previewLabels: Partial<Record<SessionEventType, string>> = {
   user: "User", assistant: "Agent", thinking: "Agent · Thinking", tool_use: "Tool Use",
-  tool_result: "Tool Result", status: "Session", error: "Error", approval_request: "Approval Required", approval_result: "Approval Result"
+  tool_result: "Tool Result", compaction: "Context Compact", status: "Session", error: "Error", approval_request: "Approval Required", approval_result: "Approval Result"
 };
 
 function EventItem({ event, selected, mode, onSelect }: { event: SessionEvent; selected: boolean; mode: "preview" | "debug"; onSelect(): void }) {

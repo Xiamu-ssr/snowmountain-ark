@@ -34,7 +34,9 @@ import { Store } from "./db.js";
 import { Harness } from "./harness.js";
 import { createId } from "./ids.js";
 import { fetchClientCredentialsToken } from "./mcp.js";
+import { OpenCodeRuntime } from "./opencode-runtime.js";
 import { InteractionQueue } from "./queue.js";
+import { RuntimeRouter } from "./runtime.js";
 import { Sandbox } from "./sandbox.js";
 import { loadSpecBundle } from "./specs.js";
 import { effectiveBuiltinTools } from "./tools.js";
@@ -106,6 +108,7 @@ const environmentVariableInput = z.object({
 });
 
 const defaultRuntimeProfileId = "Snowmountain-Managed-Agents-Preview-20260715";
+const openCodeRuntimeProfileId = "OpenCode-Headless-Preview-20260729";
 const defaultResourceConfig = { cpu: 1, memoryMiB: 512, maxRuntimeSeconds: 3600, networkMode: "full" as const };
 
 function sanitize(resource: ManagedResource): ManagedResource {
@@ -173,6 +176,21 @@ function seedStore(store: Store): void {
       default: true,
       enabled: true,
       capabilities: ["durable-session", "tool-loop", "mcp-proxy", "subagents", "approval", "sandbox-as-tool"]
+    });
+  }
+  if (!store.get<RuntimeProfile>(openCodeRuntimeProfileId)) {
+    store.create<RuntimeProfile>("runtime-profile", {
+      id: openCodeRuntimeProfileId,
+      kind: "runtime-profile",
+      name: "OpenCode Headless Preview",
+      description: "OpenCode Server/SDK 执行内核试验；当前只验证模型循环、持久 Session 与 compact，内置 Tool 暂时关闭。",
+      tenantId: "system",
+      ownerId: "platform",
+      engine: "opencode",
+      version: "1.18.9-preview.1",
+      default: false,
+      enabled: Boolean(config.opencodeServerUrl),
+      capabilities: ["durable-session", "context-compaction", "provider-agnostic", "tools-disabled-preview"]
     });
   }
   if (!store.get<ModelEndpoint>("mdl-endpoint-local")) {
@@ -339,7 +357,14 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
     hostDataDir: config.sandboxHostDataDir
   });
   const harness = new Harness(store, sandbox);
-  const queue = new InteractionQueue(store, harness, 4, (error) => app.log.error(error));
+  const opencode = new OpenCodeRuntime(store, sandbox, {
+    serverUrl: config.opencodeServerUrl,
+    serverUsername: config.opencodeServerUsername,
+    serverPassword: config.opencodeServerPassword,
+    providerId: config.opencodeProviderId
+  });
+  const runtime = new RuntimeRouter(store, { "snowmountain-harness": harness, opencode });
+  const queue = new InteractionQueue(store, runtime, 4, (error) => app.log.error(error));
   const auth = new AuthManager(store, {
     ...authOptions
   });
@@ -542,8 +567,9 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
 
   app.get("/v1/admin/runtime-profiles", { preHandler: requireAdmin }, async () => ({ items: store.list<RuntimeProfile>("runtime-profile", "system") }));
   app.post("/v1/admin/runtime-profiles", { preHandler: requireAdmin }, async (request, reply) => {
-    const parsed = baseInput.extend({ engine: z.literal("snowmountain-harness"), version: z.string().min(1), enabled: z.boolean().optional().default(true), capabilities: z.array(z.string()).optional().default([]) }).safeParse(request.body);
+    const parsed = baseInput.extend({ engine: z.enum(["snowmountain-harness", "opencode"]), version: z.string().min(1), enabled: z.boolean().optional().default(true), capabilities: z.array(z.string()).optional().default([]) }).safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+    if (parsed.data.engine === "opencode" && parsed.data.enabled && !config.opencodeServerUrl) return reply.code(400).send({ error: "opencode_server_not_configured" });
     return reply.code(201).send(store.create<RuntimeProfile>("runtime-profile", {
       kind: "runtime-profile", tenantId: "system", ownerId: principalFor(request).username,
       ...parsed.data, default: false
@@ -586,7 +612,7 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
       const resource = visible(request, request.params.id);
       if (!resource || resource.kind !== route.kind) return reply.code(404).send({ error: "not_found" });
       if (resource?.kind === "session") {
-        harness.stop(resource.id);
+        runtime.stop(resource.id);
         await sandbox.destroy(resource.id);
       }
       return { deleted: store.delete(request.params.id) };
@@ -1119,7 +1145,7 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
   app.get("/v1/specs", { preHandler: requireAdmin }, async (): Promise<SpecBundle> => ({
     ...specBundle,
     runtimeFacts: [
-      { id: "runtime.harness", label: "Agent 运行时", value: "runtime-profile-registry / snowmountain-harness", source: "RuntimeProfile" },
+      { id: "runtime.harness", label: "Agent 运行时", value: config.opencodeServerUrl ? "runtime-router / snowmountain-harness + opencode-preview" : "runtime-router / snowmountain-harness", source: "RuntimeProfile" },
       { id: "runtime.model", label: "已发布模型目录项", value: modelCatalog(store).length, source: "ModelEndpoint" },
       { id: "runtime.tenancy", label: "数据隔离", value: "tenantId + admin/user", source: "AuthSession / SQLite" },
       { id: "runtime.sandbox", label: "Sandbox 驱动", value: config.sandboxDriver, source: "进程配置" },

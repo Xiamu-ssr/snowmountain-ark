@@ -11,20 +11,23 @@ intent:
   outcomes:
     - 确定性测试无需外部 LLM。
     - OpenAI-compatible Endpoint 通过同一 Policy 与事件面执行有上限的 Tool 循环。
+    - OpenCode Headless Server/SDK 可作为独立 Runtime Profile 灰度，不引入 DMG/TUI 产品界面。
     - Agent 保存 Latest 与当前版本；Session 只保存 Agent 引用。
   nonGoals:
-    - 把当前自研 Harness 描述成与 Claude Agent SDK 或 OpenCode 功能等价。
+    - 把当前自研 Harness 描述成与 OpenCode 功能等价。
+    - 接入 Claude Runtime。
 knowledge:
   - docs/notes/anthropic-managed-agents.md
   - docs/notes/anthropic-auto-mode.md
   - docs/notes/base-agent-runtime-and-platform-control.md
-specRefs: [session.lifecycle, sandbox.boundary, tool.resolution, credential.binding, platform.boundary]
+specRefs: [session.lifecycle, sandbox.boundary, tool.resolution, credential.binding, platform.boundary, mcp.gateway]
 contract:
-  role: replaceable-agent-harness
-  runtime: bespoke-simple-harness
+  role: replaceable-agent-runtime-router
+  runtime: snowmountain-harness-plus-opencode-preview
   adapters:
     - { id: deterministic-local, label: 不调用 LLM 的本地确定性 Harness }
     - { id: openai-compatible, label: OpenAI-compatible Chat Completions Tool 循环 }
+    - { id: opencode, label: OpenCode Headless Server/SDK Runtime Preview }
   ports:
     - { id: interaction, direction: in, protocol: durable-interaction-job/v1 }
     - { id: model, direction: out, protocol: openai-chat-completions-compatible }
@@ -35,24 +38,32 @@ contract:
     - { id: deterministic-mode, label: 确定性无 LLM 验收模式, status: verified, evidence: apps/api/test/api.test.ts }
     - { id: openai-loop, label: OpenAI-compatible 模型与 Tool 循环, status: implemented, evidence: apps/api/src/harness.ts }
     - { id: active-version, label: Agent 当前版本切换与 Session 动态解析, status: verified, evidence: apps/api/test/api.test.ts }
-    - { id: sdk-adapter, label: Claude Agent SDK 或 OpenCode Runtime Adapter, status: planned }
-    - { id: context-compaction, label: Runtime 上下文压缩, status: planned }
+    - { id: sdk-adapter, label: OpenCode Runtime Adapter, status: implemented, evidence: apps/api/src/opencode-runtime.ts }
+    - { id: adapter-manifest, label: Runtime Adapter 能力清单与平台资源所有权协商, status: implemented, evidence: apps/api/src/runtime.ts }
+    - { id: context-compaction, label: OpenCode compact 事件映射与持久外部 Session, status: implemented, evidence: apps/api/test/opencode-runtime.test.ts }
+    - { id: opencode-tool-bridge, label: OpenCode Tool 经方舟 Policy/Vault/Sandbox 桥接, status: planned }
   limitations:
     - 生产环境已配置 ZenMux OpenAI-compatible Endpoint；仍需补充 Provider 级限流、重试与费用对账。
-    - 自研循环尚不具备完整 Agent SDK 已成熟的上下文管理、子 Agent 易用性与兼容能力面。
+    - OpenCode Preview 默认关闭全部内置 Tool；在方舟 Tool Bridge 完成前不得用 sidecar shell 绕过 Vault 与 Sandbox。
+    - OpenCode Server URL 未配置时 Preview Profile 保持停用。
 implementation:
   code:
     - apps/api/src/runtime.ts
     - apps/api/src/harness.ts
+    - apps/api/src/opencode-runtime.ts
     - apps/api/src/mcp.ts
     - apps/api/src/policy.ts
   notes:
     - Runtime Adapter 绝不能绕过 Policy、Sandbox、Vault 代理或 Session 事件。
+    - OpenCode 指执行内核的 headless Server/SDK，不是 DMG、TUI 或 Web 客户端。
+    - 成熟桌面 Runtime 不需要先 Fork；先以 Adapter 收编模型循环与 compact。只有缺失 Tool Provider、事件、取消或外部 Session 钩子时，才对上游做窄补丁。
 verification:
   tests:
     - apps/api/test/api.test.ts
+    - apps/api/test/opencode-runtime.test.ts
     - apps/api/test/mcp.test.ts
   assertions:
     - { id: stable-evidence, assertion: 确定性路径与外部模型路径必须产生相同的事件契约。 }
     - { id: replaceable-runtime, assertion: 替换模型 Adapter 不得改变 Session 身份或 Workspace 所有权。 }
     - { id: base-agent-is-runtime, assertion: Base Agent 选择 Runtime Profile，不得与 LLM 模型或业务子 Agent 混为一谈。 }
+    - { id: platform-owns-durability, assertion: 外部 Runtime 只能保存可重建投影；Session、事件、Workspace 与 Credential 的最终所有权始终属于 Ark。 }

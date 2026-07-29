@@ -1,0 +1,64 @@
+dsl: snowmountain.spec/v1
+kind: component
+metadata:
+  id: mcp.gateway
+  title: MCP 2026-07-28 控制面网关
+  status: partial
+  owners: [agent-runtime, runtime-security]
+  tags: [mcp, stateless, mrtr, tasks, apps]
+intent:
+  summary: 让 Runtime 只看到受 Policy 约束的能力调用，由控制面统一承担 MCP 协议、凭证、状态与扩展生命周期。
+  outcomes:
+    - 每个远程 MCP 请求独立携带协议版本、客户端能力与标准路由 Header。
+    - tools/list 使用服务端 TTL 提示缓存，并按 Binding 与 Credential 隔离。
+    - MCP Credential 只在 Proxy 内解密，Runtime、模型与 Sandbox 不得到明文。
+    - MRTR、Task 与 App 都映射为方舟可恢复、可审计的资源状态。
+  nonGoals:
+    - 把 MCP 传输层 Session 当成 Ark 业务 Session。
+    - 让外部 Runtime 自行读取 MCP 配置、OAuth Token 或 Vault。
+knowledge:
+  - docs/notes/mcp-2026-07-28-impact.md
+  - docs/notes/runtime-sandbox-memory-decisions.md
+specRefs: [agent.runtime, session.lifecycle, credential.binding, sandbox.boundary]
+contract:
+  role: stateless-mcp-control-plane-gateway
+  runtime: mcp/2026-07-28
+  adapters:
+    - { id: official-typescript-sdk, label: 官方 MCP TypeScript SDK v2 Client，auto 协商现代/旧版 Server }
+    - { id: streamable-http, label: SDK 管理每请求独立 POST / JSON 或请求级 SSE }
+    - { id: tool-bridge, label: Runtime 无关的 Policy-gated MCP Tool Bridge }
+    - { id: extension-host, label: Tasks、Apps 与企业鉴权扩展宿主 }
+  ports:
+    - { id: runtime-tool-call, direction: in, protocol: policy-gated-tool-call/v1 }
+    - { id: remote-mcp, direction: out, protocol: mcp/2026-07-28 }
+    - { id: vault, direction: in, protocol: credential-binding/v1 }
+    - { id: session-events, direction: out, protocol: append-only-session-events/v1 }
+  features:
+    - { id: request-metadata, label: SDK生成协议版本、ClientInfo、Capabilities 与路由 Header, status: verified, evidence: apps/api/test/mcp.test.ts }
+    - { id: list-cache, label: SDK按服务身份与 Credential 分区处理 tools/list TTL 缓存, status: verified, evidence: apps/api/test/mcp.test.ts }
+    - { id: vault-proxy, label: OAuth 与静态 Token 留在控制面, status: verified, evidence: apps/api/test/mcp.test.ts }
+    - { id: discover, label: server/discover 自动协商并回退 2025-era Server, status: verified, evidence: apps/api/test/mcp.test.ts }
+    - { id: subscriptions, label: subscriptions/listen 缓存失效, status: planned }
+    - { id: mrtr, label: input_required 等待输入与原调用重试, status: planned }
+    - { id: tasks, label: MCP Task 与 Ark Job 生命周期映射, status: planned }
+    - { id: apps, label: MCP App sandboxed iframe Host, status: planned }
+    - { id: ema, label: Enterprise Managed Authorization 与 issuer-bound Credential, status: planned }
+  limitations:
+    - 当前 Tool Call 收到 input_required 时尚未进入 waiting_input 状态，不能宣称支持 MRTR。
+    - SDK已承担 x-mcp-header 参数提升和 MRTR 线协议；Ark 尚未把 input_required 接入 Interaction Broker。
+    - 尚未接入 subscriptions/listen、Tasks、Apps 与 EMA 的控制面生命周期。
+implementation:
+  code:
+    - apps/api/src/mcp.ts
+    - apps/api/src/harness.ts
+    - apps/api/src/vault.ts
+  notes:
+    - Ark Session 是业务事实源；MCP 显式 Handle 只作为外部资源引用进入事件流。
+    - Ark 不自行实现 initialize 或 Mcp-Session-Id；兼容外部旧 Server 的协商和会话完全由官方 SDK Adapter 承担。
+verification:
+  tests:
+    - apps/api/test/mcp.test.ts
+  assertions:
+    - { id: stateless-request, assertion: 每次 HTTP MCP 请求都必须自描述，不能依赖连接级 Session。 }
+    - { id: secret-boundary, assertion: Runtime Adapter 与 Sandbox 都不得读取 MCP Credential 明文。 }
+    - { id: mrtr-not-tool-output, assertion: input_required 必须成为可恢复等待状态，不能伪装成普通 Tool Result。 }

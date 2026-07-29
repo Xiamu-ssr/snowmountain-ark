@@ -1,19 +1,15 @@
 import type { Agent, Credential, McpOAuthCredential, McpServerBinding } from "@snowmountain/contracts";
+import {
+  Client,
+  StreamableHTTPClientTransport,
+  type AuthProvider,
+  type Tool
+} from "@modelcontextprotocol/client";
 import { Store } from "./db.js";
 import { openSecret, sealSecret } from "./vault.js";
 
-interface JsonRpcResponse<T> {
-  jsonrpc: "2.0";
-  id?: string | number;
-  result?: T;
-  error?: { code: number; message: string; data?: unknown };
-}
-
-interface McpTool {
-  name: string;
-  description?: string;
-  inputSchema?: Record<string, unknown>;
-}
+export const MCP_PROTOCOL_VERSION = "2026-07-28";
+const MCP_CLIENT_INFO = { name: "snowmountain-ark", version: "0.2.0" } as const;
 
 export interface ExposedMcpTool {
   exposedName: string;
@@ -64,6 +60,7 @@ export async function fetchClientCredentialsToken(input: {
 
 export class McpProxy {
   private readonly refreshes = new Map<string, Promise<string>>();
+  private readonly clients = new Map<string, Promise<Client>>();
 
   constructor(private readonly store: Store) {}
 
@@ -73,8 +70,8 @@ export class McpProxy {
     for (const binding of agent.mcpServers ?? []) {
       if (binding.permission === "deny") continue;
       try {
-        const result = await this.rpc<{ tools?: McpTool[] }>(binding, "tools/list", {});
-        for (const remote of result.tools ?? []) {
+        const remoteTools = (await (await this.client(binding)).listTools()).tools;
+        for (const remote of remoteTools) {
           const exposedName = `mcp__${safeName(binding.name)}__${safeName(remote.name)}`;
           tools.push({
             exposedName,
@@ -85,7 +82,7 @@ export class McpProxy {
               function: {
                 name: exposedName,
                 description: `[MCP ${binding.name}] ${remote.description ?? remote.name}`,
-                parameters: remote.inputSchema ?? { type: "object", properties: {} }
+                parameters: this.inputSchema(remote)
               }
             }
           });
@@ -98,7 +95,7 @@ export class McpProxy {
   }
 
   async call(tool: ExposedMcpTool, args: Record<string, unknown>): Promise<unknown> {
-    return this.rpc(tool.binding, "tools/call", { name: tool.remoteName, arguments: args });
+    return (await this.client(tool.binding)).callTool({ name: tool.remoteName, arguments: args });
   }
 
   async resolveCredential(credentialId: string): Promise<string> {
@@ -107,13 +104,13 @@ export class McpProxy {
     return this.accessToken(credential);
   }
 
-  private async accessToken(credential: Credential): Promise<string> {
+  private async accessToken(credential: Credential, forceRefresh = false): Promise<string> {
     if (credential.credentialType === "environment") {
       throw new Error(`Environment Credential ${credential.id} cannot authenticate an MCP Server`);
     }
     const current = openSecret(credential.secretCiphertext);
     if (credential.credentialType === "mcp-static") return current;
-    if (current && current !== "oauth-pending" && (!credential.expiresAt || Date.parse(credential.expiresAt) > Date.now() + 60_000)) return current;
+    if (!forceRefresh && current && current !== "oauth-pending" && (!credential.expiresAt || Date.parse(credential.expiresAt) > Date.now() + 60_000)) return current;
     const inFlight = this.refreshes.get(credential.id);
     if (inFlight) return inFlight;
     const tokenUrl = credential.tokenUrl;
@@ -141,36 +138,73 @@ export class McpProxy {
     return refresh;
   }
 
-  private async headers(binding: McpServerBinding): Promise<Record<string, string>> {
-    const headers: Record<string, string> = {
-      "content-type": "application/json",
-      accept: "application/json, text/event-stream"
-    };
-    if (!binding.credentialId) return headers;
+  private credential(binding: McpServerBinding): Credential | undefined {
+    if (!binding.credentialId) return undefined;
     const credential = this.store.get<Credential>(binding.credentialId);
     if (!credential) throw new Error(`Credential not found: ${binding.credentialId}`);
     if (credential.credentialType === "environment") throw new Error(`Credential ${credential.id} is not an MCP Credential`);
     if (credential.mcpServer.id !== binding.id) throw new Error(`Credential ${credential.id} belongs to a different MCP Server`);
-    const secret = await this.accessToken(credential);
-    if (secret && secret !== "oauth-pending") headers.authorization = `Bearer ${secret}`;
-    return headers;
+    return credential;
   }
 
-  private async rpc<T>(binding: McpServerBinding, method: string, params: Record<string, unknown>): Promise<T> {
-    const response = await fetch(binding.url, {
-      method: "POST",
-      headers: await this.headers(binding),
-      body: JSON.stringify({ jsonrpc: "2.0", id: `${Date.now()}-${Math.random().toString(16).slice(2)}`, method, params }),
-      signal: AbortSignal.timeout(30_000)
+  private authProvider(binding: McpServerBinding): AuthProvider | undefined {
+    const initial = this.credential(binding);
+    if (!initial) return undefined;
+    const provider: AuthProvider = {
+      token: async () => {
+        const current = this.credential(binding);
+        if (!current) return undefined;
+        const secret = await this.accessToken(current);
+        return secret && secret !== "oauth-pending" ? secret : undefined;
+      }
+    };
+    if (initial.credentialType === "mcp-oauth") {
+      provider.onUnauthorized = async () => {
+        const current = this.credential(binding);
+        if (!current || current.credentialType !== "mcp-oauth") return;
+        await this.accessToken(current, true);
+      };
+    }
+    return provider;
+  }
+
+  private client(binding: McpServerBinding): Promise<Client> {
+    const key = `${binding.id}\u0000${binding.url}\u0000${binding.credentialId ?? "anonymous"}`;
+    const existing = this.clients.get(key);
+    if (existing) return existing;
+    const pending = this.connect(binding).catch((error) => {
+      if (this.clients.get(key) === pending) this.clients.delete(key);
+      throw error;
     });
-    const body = await response.text();
-    if (!response.ok) throw new Error(`MCP ${binding.name} returned ${response.status}: ${body.slice(0, 300)}`);
-    const payload = response.headers.get("content-type")?.includes("text/event-stream")
-      ? body.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).filter((line) => line && line !== "[DONE]").map((line) => JSON.parse(line) as JsonRpcResponse<T>).at(-1)
-      : JSON.parse(body) as JsonRpcResponse<T>;
-    if (!payload) throw new Error(`MCP ${binding.name} returned no JSON-RPC payload`);
-    if (payload.error) throw new Error(`MCP ${binding.name}: ${payload.error.message}`);
-    if (payload.result === undefined) throw new Error(`MCP ${binding.name} returned no result`);
-    return payload.result;
+    this.clients.set(key, pending);
+    return pending;
+  }
+
+  private async connect(binding: McpServerBinding): Promise<Client> {
+    const client = new Client(MCP_CLIENT_INFO, {
+      capabilities: {},
+      versionNegotiation: { mode: "auto", probe: { timeoutMs: 5_000 } },
+      inputRequired: { autoFulfill: false },
+      cachePartition: binding.credentialId ?? `anonymous:${binding.id}`,
+      defaultCacheTtlMs: 0
+    });
+    const authProvider = this.authProvider(binding);
+    const transport = new StreamableHTTPClientTransport(
+      new URL(binding.url),
+      authProvider ? { authProvider, onInsufficientScope: "throw" } : { onInsufficientScope: "throw" }
+    );
+    try {
+      await client.connect(transport, { timeout: 15_000 });
+      return client;
+    } catch (error) {
+      await client.close().catch(() => undefined);
+      throw new Error(`MCP ${binding.name} connection failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  private inputSchema(tool: Tool): Record<string, unknown> {
+    return typeof tool.inputSchema === "object" && tool.inputSchema !== null
+      ? tool.inputSchema as Record<string, unknown>
+      : { type: "object", properties: {} };
   }
 }

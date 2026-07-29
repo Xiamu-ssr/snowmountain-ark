@@ -36,7 +36,9 @@ timestamp: 2026-07-15T15:30:00+08:00
 
 ## Runtime 怎样融入方舟
 
-雪山方舟不让某个 SDK 拥有 Session、Vault 或 Sandbox。`RuntimeProfile` 是管理员发布的版本化能力说明，Agent Version 固定其 ID；调度器根据 Profile 选择 Adapter。当前只有 `snowmountain-harness`，但外部接口预留给 Claude Agent SDK、OpenCode 或任务专用 Harness：它们消费同一 Session/Event/Execution Target 接口，不能绕过 Policy 与 Vault。
+雪山方舟不让某个 SDK 拥有 Session、Vault 或 Sandbox。`RuntimeProfile` 是管理员发布的版本化能力说明，Agent Version 固定其 ID；调度器根据 Profile 选择 Adapter。当前默认是 `snowmountain-harness`，并增加了停用的 `opencode` headless preview；两者消费同一 Session/Event 接口。OpenCode 内置 Tool 在代理桥完成前保持关闭，不能绕过 Policy 与 Vault。
+
+这里需要的是 Managed Runtime Adapter，不是先 Fork 一个桌面 Runtime。Adapter 用能力清单声明 `durable-session`、`context-compaction`、`tool-bridge`、`steer`、`resume` 等能力，并明确 Session、事件、Workspace 和秘密始终由 Ark 拥有。OpenCode 可以先承接模型循环、Provider 和 compact；它本地优先的 Tool、配置、Credential 与 Session 所有权则被禁用或桥接。只有上游缺少外部 Tool Provider、结构化事件、取消或恢复钩子时，才需要窄范围二开。火山方舟的 Base Agent 名称只能证明它是一个版本化 Runtime Profile；“完全自研”或“基于某个开源 Runtime”都不能从 UI 名称反推出。
 
 ```mermaid
 flowchart LR
