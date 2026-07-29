@@ -50,6 +50,12 @@ compliant domain; neither should be silently inferred from source code.
 
 The app is built with `VITE_BASE_PATH=/ark/` and `VITE_API_URL=/ark`. The API and Worker have no public host ports.
 
+If the host must use an existing HTTP egress proxy to reach its model provider,
+set `OUTBOUND_PROXY_URL` (for example `http://host.docker.internal:7890`). Node's
+model requests use that proxy, while Compose-internal services remain covered by
+`OUTBOUND_NO_PROXY`. Do not copy the proxy setting into the Worker unless its
+sandbox network policy explicitly calls for it.
+
 ## Market instance
 
 Ark consumes a separately deployed Snowmountain Market instance. Production

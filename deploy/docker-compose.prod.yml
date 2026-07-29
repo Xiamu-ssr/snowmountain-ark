@@ -26,6 +26,12 @@ services:
       OPENCODE_SERVER_PASSWORD: ${OPENCODE_SERVER_PASSWORD}
       OPENCODE_PROVIDER_ID: ark
       OPENCODE_PROXY_TOKEN: ${OPENCODE_PROXY_TOKEN}
+      NODE_USE_ENV_PROXY: "1"
+      HTTP_PROXY: ${OUTBOUND_PROXY_URL:-}
+      HTTPS_PROXY: ${OUTBOUND_PROXY_URL:-}
+      NO_PROXY: ${OUTBOUND_NO_PROXY:-127.0.0.1,localhost,api,opencode,worker,snowmountain-market}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./data:/app/data
     depends_on:
