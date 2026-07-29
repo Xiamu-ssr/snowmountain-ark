@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import type { Agent, Credential, Vault } from "@snowmountain/contracts";
+import type { Agent, McpOAuthCredential, Vault } from "@snowmountain/contracts";
 import { Store } from "../src/db.js";
 import { McpProxy } from "../src/mcp.js";
 import { openSecret, sealSecret } from "../src/vault.js";
@@ -78,9 +78,10 @@ test("refreshes an expired OAuth client-credentials token outside the Sandbox", 
   const store = new Store(join(root, "test.db"));
   try {
     const vault = store.create<Vault>("vault", { kind: "vault", name: "Test Vault", description: "" });
-    const credential = store.create<Credential>("credential", {
+    const mcpServer = { id: "oauth-server", name: "OAuth Server", url: `http://127.0.0.1:${address.port}/mcp` };
+    const credential = store.create<McpOAuthCredential>("credential", {
       kind: "credential", name: "OAuth MCP", description: "", vaultId: vault.id,
-      serverUrl: `http://127.0.0.1:${address.port}/mcp`, authType: "oauth",
+      credentialType: "mcp-oauth", mcpServer, validationStatus: "valid",
       secretCiphertext: sealSecret("expired-token"), expiresAt: new Date(0).toISOString(),
       clientId: "client", clientSecretCiphertext: sealSecret("secret"),
       tokenUrl: `http://127.0.0.1:${address.port}/token`, scopes: ["mcp.read"]
@@ -90,13 +91,13 @@ test("refreshes an expired OAuth client-credentials token outside the Sandbox", 
       baseAgent: "test", model: { provider: "mock", name: "mock" }, systemPrompt: "",
       skillIds: [], mcpIds: [], subAgentIds: [], tags: [],
       toolPolicies: { bash: "deny", read: "deny", write: "deny", edit: "deny", glob: "deny", grep: "deny", web_fetch: "deny", web_search: "deny" },
-      mcpServers: [{ id: "oauth-server", name: "OAuth Server", url: credential.serverUrl, permission: "full", source: "manual", credentialId: credential.id }]
+      mcpServers: [{ id: "oauth-server", name: "OAuth Server", url: credential.mcpServer.url, permission: "full", source: "manual", credentialId: credential.id }]
     });
     const proxy = new McpProxy(store);
     assert.deepEqual((await proxy.listTools(agent)).errors, []);
     assert.deepEqual((await proxy.listTools(agent)).errors, []);
     assert.equal(tokenRequests, 1);
-    const refreshed = store.get<Credential>(credential.id);
+    const refreshed = store.get<McpOAuthCredential>(credential.id);
     assert.equal(openSecret(refreshed!.secretCiphertext), "fresh-access-token");
     assert.ok(Date.parse(refreshed!.expiresAt ?? "") > Date.now());
   } finally {

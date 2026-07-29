@@ -11,14 +11,13 @@ const managedNav = [
   { to: "/sessions", label: "Sessions", icon: Workflow },
   { to: "/environments", label: "Environments", icon: Box },
   { to: "/vaults", label: "Credentials Vault", icon: KeyRound },
-  { to: "/memory", label: "Memory", icon: Brain },
-  { to: "/market", label: "雪山 Market", icon: Store }
+  { to: "/memory", label: "Memory", icon: Brain }
 ];
 
 export function Shell() {
   const auth = useAuth();
   const nav = auth.role === "admin"
-    ? [...managedNav, { to: "/dependencies", label: "Dependencies", icon: GitFork }, { to: "/admin", label: "平台管理", icon: ServerCog }]
+    ? [...managedNav, { to: "/market", label: "雪山 Market", icon: Store }, { to: "/dependencies", label: "Dependencies", icon: GitFork }, { to: "/admin", label: "平台管理", icon: ServerCog }]
     : managedNav;
   const logout = async () => { await api.logout(); window.location.reload(); };
   return (

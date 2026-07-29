@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import type { Agent, Session, SessionEvent } from "@snowmountain/contracts";
+import type { Agent, MemoryStore, Session, SessionEvent } from "@snowmountain/contracts";
 import { buildApp } from "../src/app.js";
 import { Store } from "../src/db.js";
 
@@ -57,6 +58,27 @@ test("rejects deletion of a resource referenced by a session", async () => {
   }
 });
 
+test("models Memory Stores as unique canonical Markdown paths", async () => {
+  const root = await mkdtemp(join(tmpdir(), "snowmountain-memory-tree-"));
+  const app = await buildApp({ databasePath: join(root, "test.db"), dataDir: root, seed: true });
+  try {
+    const created = await app.inject({ method: "POST", url: "/v1/memory-stores", payload: { name: "Preferences" } });
+    assert.equal(created.statusCode, 201, created.body);
+    const store = created.json<MemoryStore>();
+    assert.deepEqual(store.files, []);
+    const file = await app.inject({ method: "POST", url: `/v1/memory-stores/${store.id}/files`, payload: { path: "preferences/formatting", content: "Use concise Chinese." } });
+    assert.equal(file.statusCode, 201, file.body);
+    assert.equal(file.json().path, "/preferences/formatting.md");
+    const duplicate = await app.inject({ method: "POST", url: `/v1/memory-stores/${store.id}/files`, payload: { path: "/preferences/formatting.md", content: "duplicate" } });
+    assert.equal(duplicate.statusCode, 409, duplicate.body);
+    const traversal = await app.inject({ method: "POST", url: `/v1/memory-stores/${store.id}/files`, payload: { path: "../secret", content: "blocked" } });
+    assert.equal(traversal.statusCode, 400, traversal.body);
+  } finally {
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("binds a Session to an Agent and follows its active version", async () => {
   const root = await mkdtemp(join(tmpdir(), "snowmountain-api-"));
   const app = await buildApp({ databasePath: join(root, "test.db"), dataDir: root, seed: true });
@@ -68,7 +90,7 @@ test("binds a Session to an Agent and follows its active version", async () => {
     assert.equal(updated.version, 2);
     assert.equal(updated.activeVersion, 1);
     const originalSession = (await app.inject({ method: "GET", url: "/v1/sessions/sesn-snowmountain-demo" })).json<Session>();
-    assert.equal(originalSession.agentVersion, undefined);
+    assert.equal(originalSession.environmentSnapshot.id, originalSession.environmentId);
     const interaction = await app.inject({ method: "POST", url: "/v1/sessions/sesn-snowmountain-demo/interactions", payload: { content: "说明当前版本", wait: true } });
     assert.equal(interaction.statusCode, 200, interaction.body);
     let events = (await app.inject({ method: "GET", url: "/v1/sessions/sesn-snowmountain-demo/events" })).json<{ items: SessionEvent[] }>().items;
@@ -202,6 +224,11 @@ test("isolates managed resources by tenant while administrators retain platform 
     assert.equal(crossTenantRead.statusCode, 404);
     const crossTenantDelete = await app.inject({ method: "DELETE", url: `/v1/vaults/${aliceVault.json().id}`, headers: { cookie: bob.cookie, "x-csrf-token": bob.csrf } });
     assert.equal(crossTenantDelete.statusCode, 404);
+    for (const url of ["/v1/market/catalog", "/v1/dependencies"]) {
+      const denied = await app.inject({ method: "GET", url, headers: { cookie: alice.cookie } });
+      assert.equal(denied.statusCode, 403, `${url}: ${denied.body}`);
+      assert.equal(denied.json().error, "admin_required");
+    }
 
     const adminVaults = await app.inject({ method: "GET", url: "/v1/vaults", headers: { cookie: admin.cookie } });
     assert.ok(adminVaults.json().items.some((vault: { id: string }) => vault.id === aliceVault.json().id));
@@ -355,30 +382,37 @@ test("resolves Session tools from the Agent active version and hides denied tool
   }
 });
 
-test("requires explicit Credential references and rejects Environment secrets", async () => {
+test("binds ENV Credentials to Environments without exposing plaintext", async () => {
   const root = await mkdtemp(join(tmpdir(), "snowmountain-credentials-"));
   const app = await buildApp({ databasePath: join(root, "test.db"), dataDir: root, seed: true });
   try {
-    const environment = await app.inject({
-      method: "POST",
-      url: "/v1/environments",
-      payload: { name: "unsafe-env", variables: [{ key: "TOKEN", value: "secret", secret: true }] }
-    });
-    assert.equal(environment.statusCode, 400, environment.body);
-    assert.equal(environment.json().error, "environment_secret_not_allowed");
-
-    const vault = (await app.inject({ method: "POST", url: "/v1/vaults", payload: { name: "model-vault" } })).json<{ id: string }>();
-    const credential = (await app.inject({
+    const vault = (await app.inject({ method: "POST", url: "/v1/vaults", payload: { name: "environment-vault" } })).json<{ id: string }>();
+    const credentialResponse = await app.inject({
       method: "POST",
       url: "/v1/credentials",
-      payload: { name: "model-key", vaultId: vault.id, usage: "model", serverUrl: "https://models.example.com/v1", authType: "bearer", secret: "test-secret" }
-    })).json<{ id: string }>();
-    const agent = await app.inject({
-      method: "POST",
-      url: "/v1/agents",
-      payload: { name: "explicit-model", model: { provider: "openai-compatible", name: "test-model", baseUrl: "https://models.example.com/v1", credentialId: credential.id } }
+      payload: {
+        credentialType: "environment", name: "runtime-token", vaultId: vault.id,
+        variableName: "RUNTIME_TOKEN", secret: "test-secret",
+        egressPolicy: "restricted", allowedDomains: ["api.example.com"]
+      }
     });
-    assert.equal(agent.statusCode, 201, agent.body);
+    assert.equal(credentialResponse.statusCode, 201, credentialResponse.body);
+    const credential = credentialResponse.json<{ id: string; secretCiphertext: string; secret?: string }>();
+    assert.equal(credential.secretCiphertext, "••••••••");
+    assert.equal(credential.secret, undefined);
+
+    const environmentResponse = await app.inject({
+      method: "POST",
+      url: "/v1/environments",
+      payload: {
+        name: "credential-env", variables: [{ key: "LOG_LEVEL", value: "info" }],
+        dependencies: [{ manager: "apt", name: "git" }], initializationScript: "mkdir -p /workspace/cache",
+        credentialIds: [credential.id]
+      }
+    });
+    assert.equal(environmentResponse.statusCode, 201, environmentResponse.body);
+    assert.deepEqual(environmentResponse.json().credentialIds, [credential.id]);
+
     const wrongUsage = await app.inject({
       method: "POST",
       url: "/v1/agents",
@@ -388,9 +422,48 @@ test("requires explicit Credential references and rejects Environment secrets", 
     assert.equal(wrongUsage.json().error, "credential_usage_mismatch");
     const deletion = await app.inject({ method: "DELETE", url: `/v1/credentials/${credential.id}` });
     assert.equal(deletion.statusCode, 409, deletion.body);
-    assert.ok(deletion.json().dependents.some((edge: { source: string; relation: string }) => edge.source === agent.json().id && edge.relation === "uses-model-credential"));
+    assert.ok(deletion.json().dependents.some((edge: { source: string; relation: string }) => edge.source === environmentResponse.json().id && edge.relation === "injects-env-credential"));
   } finally {
     await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("requires a one-time server validation receipt before saving an MCP Credential", async () => {
+  const server = createServer((request, response) => {
+    request.resume();
+    request.on("end", () => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ jsonrpc: "2.0", id: "snowmountain-validation", result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "test", version: "1" } } }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("MCP validation server did not bind");
+  const root = await mkdtemp(join(tmpdir(), "snowmountain-credential-validation-"));
+  const app = await buildApp({ databasePath: join(root, "test.db"), dataDir: root, seed: true });
+  try {
+    const vault = (await app.inject({ method: "POST", url: "/v1/vaults", payload: { name: "validated-vault" } })).json<{ id: string }>();
+    const payload = {
+      credentialType: "mcp-static", vaultId: vault.id, name: "validated-mcp",
+      mcpServer: { id: "validated-mcp", name: "Validated MCP", url: `http://127.0.0.1:${address.port}/mcp` },
+      secret: "test-token"
+    };
+    const bypass = await app.inject({ method: "POST", url: "/v1/credentials", payload: { ...payload, validationReceipt: "x".repeat(32) } });
+    assert.equal(bypass.statusCode, 400, bypass.body);
+    assert.equal(bypass.json().error, "credential_validation_required");
+
+    const validation = await app.inject({ method: "POST", url: "/v1/credentials/validate", payload });
+    assert.equal(validation.statusCode, 200, validation.body);
+    const validationReceipt = validation.json<{ valid: boolean; validationReceipt: string }>().validationReceipt;
+    assert.ok(validationReceipt);
+    const created = await app.inject({ method: "POST", url: "/v1/credentials", payload: { ...payload, validationReceipt } });
+    assert.equal(created.statusCode, 201, created.body);
+    const replay = await app.inject({ method: "POST", url: "/v1/credentials", payload: { ...payload, name: "replay", validationReceipt } });
+    assert.equal(replay.statusCode, 400, replay.body);
+  } finally {
+    await app.close();
+    server.close();
     await rm(root, { recursive: true, force: true });
   }
 });

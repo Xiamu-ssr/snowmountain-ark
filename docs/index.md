@@ -33,11 +33,11 @@ timestamp: 2026-07-13T23:58:00+08:00
 
 1. Session 是可恢复的追加事件流，不是模型上下文窗口。
 2. Harness、Session、Sandbox 必须能独立失败、替换和扩缩容。
-3. 凭证保留在 Vault 与代理层，绝不进入模型上下文或沙箱环境变量。
+3. 凭证明文绝不进入模型上下文；MCP 凭证只进控制面代理，ENV 凭证只按 Environment 的显式引用临时进入 Sandbox 命令。
 4. 环境层先做确定性隔离；模型分类器只做纵深防御。
 5. Market 的 Git 数据是事实源；网站、搜索索引和安装说明都是投影。
 6. OKF 面向 Agent 管可移植知识；`spec/contracts` DSL 面向人类管高密度可执行契约，Viewer 只渲染 DSL 投影并按需链接 OKF。
-7. API 可持有 Vault/模型凭证但不能持有 Docker Socket；Worker 可以持有 Docker Socket，但不能持有业务凭证。
+7. API 可持有 Vault 主密钥和模型/MCP凭证但不能持有 Docker Socket；Worker 持有 Docker Socket，只能瞬时接收当前命令显式引用的 ENV 值，不能枚举或解密 Vault。
 8. 排队任务必须落盘；已开始执行的任务在故障后显式失败，不自动重放可能有副作用的工具调用。
-9. Vault 是租户级可发现资源池，但秘密只由 MCP/Skill binding 的代理层使用；平台模型凭证由管理员 Endpoint 托管。
+9. Vault 是租户级可发现资源池；MCP Credential 绑定 MCP Proxy，ENV Credential 绑定 Environment 快照，平台模型凭证由管理员 Endpoint 托管。
 10. 普通用户的 Managed Resources 必须带 tenantId，并在列表、单项读取、关联校验、删除和事件读取上执行同一租户过滤。

@@ -33,6 +33,7 @@ contract:
     - { id: resource-scope, label: 列表、单项、关联与删除统一 tenant 过滤, status: verified, evidence: apps/api/test/api.test.ts }
     - { id: admin-models, label: 管理员发布 Model Endpoint，用户只看模型目录, status: verified, evidence: apps/web/src/pages/Settings.tsx }
     - { id: runtime-profiles, label: 管理员发布 Base Agent Runtime Profile, status: verified, evidence: apps/api/src/app.ts }
+    - { id: admin-operations, label: Market、Dependencies 与平台管理只对管理员开放, status: verified, evidence: apps/api/test/api.test.ts }
   limitations:
     - 当前管理员可跨租户运维；尚未实现细粒度组织角色、项目空间、邀请和 SSO。
     - SQLite 适合当前单节点 Beta；横向扩展前需迁移到支持行级安全策略的数据库。
@@ -52,3 +53,4 @@ verification:
   assertions:
     - { id: cross-tenant-hidden, assertion: 普通用户对其他 tenant 资源的列表、单项读取和删除都得不到资源存在性。 }
     - { id: admin-only-secrets, assertion: 普通用户 API 不返回平台模型 Base URL 或密钥。 }
+    - { id: admin-only-operations, assertion: 普通用户访问 Market Catalog 与依赖图 API 必须得到 403。 }

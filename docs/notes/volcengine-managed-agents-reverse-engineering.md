@@ -19,7 +19,7 @@ timestamp: 2026-07-13T23:58:00+08:00
 | Session | 交互测试和外部 API 的运行实例 | 名称、Agent、Environment、资源配置、状态、事件、Tokens、预览/调试模式 |
 | Environment | Agent 运行环境模板 | 名称、描述、预装包、环境变量；创建 Session 时绑定 |
 | Credentials Vault | MCP 与 Skill ENV 的凭证托管 | Vault → Credential；Bearer/OAuth；明文保存后不可再次查看 |
-| Memory Store | 跨 Session 持久记忆 | 名称、描述、Memory 条目；创建 Session 时绑定/读取 |
+| Memory Store | 跨 Session 持久记忆 | 名称、描述、Markdown 路径树；创建 Session 时绑定并按路径读取 |
 
 ## 依赖关系
 

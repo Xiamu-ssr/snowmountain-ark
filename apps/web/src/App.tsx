@@ -4,11 +4,13 @@ import { useAuth } from "./components/Auth";
 import { Shell } from "./components/Shell";
 import { AgentCreatePage, AgentDetailPage, AgentEditPage, AgentsPage } from "./pages/Agents";
 import { DependenciesPage } from "./pages/Dependencies";
+import { EnvironmentDetailPage, EnvironmentsPage } from "./pages/Environments";
 import { MarketPage } from "./pages/Market";
-import { EnvironmentDetailPage, EnvironmentsPage, MemoryDetailPage, MemoryPage, VaultDetailPage, VaultsPage } from "./pages/Resources";
+import { MemoryDetailPage, MemoryPage } from "./pages/Resources";
 import { SpecViewerPage } from "./pages/Specs";
 import { SessionDetailPage, SessionsPage } from "./pages/Sessions";
 import { SettingsPage } from "./pages/Settings";
+import { VaultDetailPage, VaultsPage } from "./pages/Vaults";
 import type { ReactNode } from "react";
 
 function AdminOnly({ children }: { children: ReactNode }) {
@@ -32,8 +34,8 @@ export function App() {
       <Route path="vaults/:id" element={<VaultDetailPage />} />
       <Route path="memory" element={<MemoryPage />} />
       <Route path="memory/:id" element={<MemoryDetailPage />} />
-      <Route path="market" element={<MarketPage />} />
-      <Route path="dependencies" element={<DependenciesPage />} />
+      <Route path="market" element={<AdminOnly><MarketPage /></AdminOnly>} />
+      <Route path="dependencies" element={<AdminOnly><DependenciesPage /></AdminOnly>} />
       <Route path="admin" element={<AdminOnly><SettingsPage /></AdminOnly>} />
       <Route path="settings" element={<Navigate to="/admin" replace />} />
       <Route path="*" element={<Navigate to="/agents" replace />} />

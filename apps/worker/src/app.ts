@@ -38,9 +38,13 @@ export async function buildWorker(options: WorkerOptions): Promise<FastifyInstan
   });
   app.get("/health", async () => ({ status: "ok", role: "sandbox-worker", driver: options.driver ?? "docker" }));
   app.post("/v1/provision", async (request, reply) => {
-    const parsed = sessionIdInput.safeParse(request.body);
+    const parsed = z.object({
+      session: z.object({ id: sessionId }).passthrough(),
+      environment: z.object({ id: z.string() }).passthrough(),
+      secretEnvironment: z.record(z.string()).optional().default({})
+    }).safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "invalid_session" });
-    await sandbox.provision(parsed.data.sessionId);
+    await sandbox.provision(parsed.data.session as unknown as Session, parsed.data.environment as unknown as Environment, parsed.data.secretEnvironment);
     return { path: "/workspace" };
   });
   app.post("/v1/inspect", async (request, reply) => {
@@ -58,10 +62,11 @@ export async function buildWorker(options: WorkerOptions): Promise<FastifyInstan
     const parsed = z.object({
       call: z.object({ id: z.string(), name: z.string(), input: z.record(z.unknown()) }),
       session: z.object({ id: sessionId }).passthrough(),
-      environment: z.object({ id: z.string() }).passthrough()
+      environment: z.object({ id: z.string() }).passthrough(),
+      secretEnvironment: z.record(z.string()).optional().default({})
     }).safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "invalid_execution", details: parsed.error.flatten() });
-    return sandbox.execute(parsed.data.call as ToolCall, parsed.data.session as unknown as Session, parsed.data.environment as unknown as Environment);
+    return sandbox.execute(parsed.data.call as ToolCall, parsed.data.session as unknown as Session, parsed.data.environment as unknown as Environment, parsed.data.secretEnvironment);
   });
   return app;
 }

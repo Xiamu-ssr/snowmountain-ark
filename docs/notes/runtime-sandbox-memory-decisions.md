@@ -16,7 +16,7 @@ timestamp: 2026-07-14T21:30:00+08:00
 ## 当前事实
 
 - 雪山方舟目前使用自研的轻量 `Harness`。确定性模式不调用 LLM；另有一个 OpenAI-compatible Chat Completions 工具循环，但生产环境未配置模型凭证。因此当前线上演示不能被描述成 Claude Agent SDK 或 OpenCode 驱动。
-- Sandbox 由独立 Worker 通过 Docker/runc 启动。命令容器默认使用普通 Docker bridge 出网，同时保留 `networkMode=deny`；只读根文件系统、删除 capabilities、启用 `no-new-privileges`，并限制 PID、CPU、内存和时长；Session 工作区单独持久化。它适合当前 beta 和受控租户，不应被宣传成敌对多租户的最终隔离边界。
+- Sandbox 由独立 Worker 通过 Docker/runc 启动。每个 Session 拥有一个长生命周期容器和持久 `/workspace`；Environment 依赖先构建成按修订缓存的镜像，初始化脚本在容器首次创建时执行一次。容器默认使用普通 Docker bridge 出网，同时保留 `networkMode=deny`；只读根文件系统、删除 capabilities、启用 `no-new-privileges`，并限制 PID、CPU、内存和时长。它适合当前 beta 和受控租户，不应被宣传成敌对多租户的最终隔离边界。
 - Memory 是显式资源：Session 绑定 Memory Store，运行时读取，写入通过可审计 CRUD 完成。当前没有从对话自动抽取长期记忆，也没有实现上下文 compact。
 
 ## 为什么运行时必须可替换
@@ -45,18 +45,20 @@ Claude Agent SDK 提供成熟的 Claude 工具循环，但偏 Claude 生态并�
 
 雪山方舟此前把基础设施细节暴露得过多。人类表单现在遵循同一分层：Environment 管依赖与变量，Session 管资源绑定；高级 API 仍可保存资源策略，但普通创建流程不再把它伪装成业务必填项。
 
-Environment 也不再接受 secret 变量。2026-07-15 复核火山方舟后需要把“全局”拆成两层：Vault 是账号/租户级可发现资源池，但 Credential 的使用仍由 MCP/Skill binding 选择，代理层动态解密；它不是每个 Session 都得到一份明文。雪山方舟采用同一语义。模型 Provider 的 Endpoint 与密钥改由平台管理员单独管理，普通 Agent 作者只选择模型目录项；历史 `Agent.model.credentialId` 仅为兼容 BYO 接入保留，不再出现在普通用户界面。
+Environment 的秘密不再伪装成普通变量，而是引用 Vault 中独立的 `ENV Credential`。这里必须区分两类能力：MCP Credential 只在控制面 Proxy 中解密，模型与 Sandbox 都看不到；ENV Credential 则是显式授予命令进程的能力，模型上下文和 UI 不回读明文，但 Sandbox 内运行的代码可以读取并使用它。保存后的精确值脱敏只能降低误回显，不能防御编码或主动外传。
+
+Session 创建时会固化完整 Environment 快照。后续编辑依赖、变量、脚本或 Credential 引用，只影响新 Session；这避免同一个 Session 同时使用旧镜像和新策略。模型 Provider 的 Endpoint 与密钥仍由平台管理员管理，普通 Agent 作者只选择模型目录项；旧的 `Agent.model.credentialId` 已删除，不再保留兼容路径。
 
 ## “禁用网络”此前究竟禁了什么
 
-旧实现中的 `--network none` 只作用于 Worker 为 `bash/glob/grep` 拉起的短命 Docker 命令容器：
+`--network none` 只作用于 Worker 管理的 Session 命令容器：
 
 - `read/write/edit` 由 Worker 直接操作 Session Workspace；
 - `web_fetch` 由 Worker 进程发起 HTTP；
 - MCP 的 `tools/list` 与调用由 API 内的 MCP Proxy 发起；
 - 模型请求由 Harness/API 发起。
 
-所以“Sandbox 禁网”从来不等于 Managed Agent 整体断网。2026-07-15 起命令容器默认也允许普通 bridge 出网，`deny` 只作为高风险 Session 的可选硬边界。后续若要提供域名 allowlist，必须实现真正的出口代理/策略网关，不能把一个未执行的字符串列表包装成安全能力。
+所以“Sandbox 禁网”从来不等于 Managed Agent 整体断网。命令容器默认允许普通 bridge 出网，`deny` 只作为高风险 Session 的可选硬边界。ENV Credential 已保存 `allowedDomains` 策略声明，但任意 CLI 的域名级限制仍需真正的出口代理/策略网关；当前 UI 和 Spec 不把它宣称成已执行的安全能力。
 
 ## Memory 不等于 compact
 
