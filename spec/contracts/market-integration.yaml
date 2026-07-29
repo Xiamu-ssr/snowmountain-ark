@@ -7,11 +7,12 @@ metadata:
   owners: [market, control-plane]
   tags: [market, git-first, catalog]
 intent:
-  summary: 方舟从可独立部署的 Git-first Market 实例发现带来源、分类、风险和版本信息的能力。
+  summary: 管理员从可独立部署的 Git-first Market 发现 MCP、Skill、Plugin、CLI 四类解耦资产。
   outcomes:
     - 方舟消费经过格式校验的 Catalog Endpoint，但不拥有 Market 的源数据。
     - 当服务器无法访问 GitHub Pages 时，本地生产镜像仍然可用。
     - 外部 Registry 同步结果进入 Git 快照，运行时不直接依赖 ClawHub、MCP Registry 或 Wind 在线。
+    - 来源只作溯源；二级分类限定在一级资产类型内部，官方/精选等作为独立标签。
   nonGoals:
     - 在 Market 内替用户安装能力或保存用户 Credential。
 knowledge:
@@ -25,7 +26,7 @@ contract:
     - { id: public-viewer, purpose: 人类浏览与安装指导, visibility: public }
   health:
     timeoutMs: 5000
-    success: HTTP 2xx with snowmountain-market-catalog/v2、sources、分类信息和 items 数组
+    success: HTTP 2xx with snowmountain-market-catalog/v3、categoriesByType、sources 和 items 数组
   fallback: 由独立部署的本地 Market Container 提供同一份 Git 构建静态目录；绝不能把伪造的空目录报告为健康。
 implementation:
   code:
@@ -34,9 +35,12 @@ implementation:
     - deploy/docker-compose.prod.yml
   notes:
     - 当前阿里云主机无法与 GitHub Pages 建立 TLS 连接，因此生产环境使用内部 Market 服务。
+    - 一级类型固定为 MCP、Skill、Plugin、CLI；二级分类限定在类型内，来源只作溯源。
+    - Ark 的 Catalog API 与业务查看器均为管理员权限。
 verification:
   tests:
     - apps/api/test/api.test.ts
   assertions:
     - { id: catalog-shape, assertion: 可达的 Market 响应必须声明预期格式并返回能力条目。 }
     - { id: visible-failure, assertion: "Market 不可达时必须显示 Endpoint 与原因，不能伪装成‘尚未启动’。" }
+    - { id: admin-only, assertion: 普通用户既看不到侧栏入口，也不能访问页面路由或 Catalog API。 }

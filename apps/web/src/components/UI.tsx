@@ -18,9 +18,9 @@ export function Status({ value }: { value: string }) {
   return <span className={`status ${tone}`}><span />{value}</span>;
 }
 
-export function Modal({ title, open, onClose, children, footer }: { title: string; open: boolean; onClose(): void; children: ReactNode; footer: ReactNode }) {
+export function Modal({ title, open, onClose, children, footer, className = "" }: { title: string; open: boolean; onClose(): void; children: ReactNode; footer: ReactNode; className?: string }) {
   if (!open) return null;
-  return <div className="modal-backdrop" role="presentation"><section className="modal" role="dialog" aria-label={title}><header><h2>{title}</h2><button className="icon-button" onClick={onClose} aria-label="关闭"><X size={18} /></button></header><div className="modal-body">{children}</div><footer>{footer}</footer></section></div>;
+  return <div className="modal-backdrop" role="presentation"><section className={`modal ${className}`} role="dialog" aria-label={title}><header><h2>{title}</h2><button className="icon-button" onClick={onClose} aria-label="关闭"><X size={18} /></button></header><div className="modal-body">{children}</div><footer>{footer}</footer></section></div>;
 }
 
 export function Drawer({ title, open, onClose, children, footer }: { title: string; open: boolean; onClose(): void; children: ReactNode; footer?: ReactNode }) {

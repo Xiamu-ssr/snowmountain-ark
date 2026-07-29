@@ -13,7 +13,8 @@ const agent: Agent = {
 };
 const environment: Environment = {
   id: "env-test", kind: "environment", name: "test", description: "", createdAt: now, updatedAt: now,
-  packages: [], variables: [], filesystemMode: "read-write-no-delete", networkAllowlist: ["api.example.com"]
+  dependencies: [], variables: [], initializationScript: "", credentialIds: [],
+  filesystemMode: "read-write-no-delete", networkAllowlist: ["api.example.com"]
 };
 
 function call(name: ToolCall["name"], input: Record<string, unknown>): ToolCall {

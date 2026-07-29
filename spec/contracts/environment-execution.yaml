@@ -1,0 +1,59 @@
+dsl: snowmountain.spec/v1
+kind: component
+metadata:
+  id: environment.execution
+  title: Environment 可复现执行模板
+  status: partial
+  owners: [agent-runtime]
+  tags: [environment, sandbox, dependency, session]
+intent:
+  summary: Environment 描述内置 Tool 的执行模板，并在 Session 创建时固化快照；它不是 MCP 的运行容器。
+  outcomes:
+    - 普通变量、依赖包、初始化脚本和 ENV Credential 引用组成一个 Environment 修订。
+    - pip、apt、cargo、gem、go、npm 依赖构建成可复用镜像层。
+    - Session 保存完整 Environment 快照，后续编辑只影响新 Session。
+    - MCP tools/list 与 tools/call 始终走控制面 Proxy，不读取 Environment 的依赖、脚本或变量。
+  nonGoals:
+    - 把 Agent 模型进程或 MCP Server 安装进 Session Sandbox。
+    - 在没有出口代理时承诺任意 CLI 的域名级网络隔离。
+knowledge:
+  - docs/notes/runtime-sandbox-memory-decisions.md
+specRefs: [sandbox.boundary, credential.binding, session.lifecycle, tool.resolution]
+contract:
+  role: reproducible-session-execution-template
+  runtime: docker-session-environment
+  adapters:
+    - { id: local, label: 仅开发使用的宿主机执行器 }
+    - { id: docker, label: 单机 Docker Session 执行器 }
+    - { id: remote, label: 认证 Sandbox Worker 执行器 }
+  ports:
+    - { id: environment-config, direction: in, protocol: environment-resource/v2 }
+    - { id: session-snapshot, direction: out, protocol: immutable-environment-snapshot/v1 }
+    - { id: command-execution, direction: out, protocol: policy-gated-tool-call/v1 }
+  features:
+    - { id: package-managers, label: 六类包管理器生成不可变镜像层, status: verified, evidence: apps/api/test/sandbox.test.ts }
+    - { id: initialization-once, label: Session 容器初始化脚本只执行一次, status: implemented, evidence: apps/api/src/sandbox.ts }
+    - { id: session-snapshot, label: Session 固化 Environment 完整快照, status: verified, evidence: apps/api/test/api.test.ts }
+    - { id: env-credential-jit, label: ENV Credential 按命令临时注入且响应精确值脱敏, status: implemented, evidence: apps/api/src/harness.ts }
+    - { id: cli-domain-egress, label: 任意 CLI 的域名级出口网关, status: planned }
+  limitations:
+    - 本地开发执行器没有容器隔离，只用于开发和单元测试。
+    - Docker/runc 与域名 allowlist 的限制见 sandbox.boundary。
+implementation:
+  code:
+    - packages/contracts/src/index.ts
+    - apps/api/src/app.ts
+    - apps/api/src/harness.ts
+    - apps/api/src/sandbox.ts
+    - apps/worker/src/app.ts
+    - apps/web/src/pages/Environments.tsx
+  notes:
+    - Environment 详情页的关联 Session 显示各自快照时间，避免把当前模板误当成正在运行的容器状态。
+verification:
+  tests:
+    - apps/api/test/api.test.ts
+    - apps/api/test/sandbox.test.ts
+    - apps/worker/test/worker.test.ts
+  assertions:
+    - { id: snapshot-not-live-reference, assertion: Harness 必须读取 Session.environmentSnapshot，不能每轮重新读取 Environment 当前值。 }
+    - { id: mcp-not-sandboxed, assertion: MCP 调用由 McpProxy 执行，不能经过 Sandbox.execute。 }

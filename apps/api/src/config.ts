@@ -9,7 +9,7 @@ export const config = {
   port: Number(process.env.PORT ?? 4310),
   dataDir: resolve(process.cwd(), envPath),
   sandboxDriver: process.env.SANDBOX_DRIVER === "remote" ? "remote" : process.env.SANDBOX_DRIVER === "docker" ? "docker" : "local",
-  sandboxImage: process.env.SANDBOX_IMAGE ?? "alpine:3.20",
+  sandboxImage: process.env.SANDBOX_IMAGE ?? "node:24-bookworm-slim",
   sandboxWorkerUrl: process.env.SANDBOX_WORKER_URL ?? "http://127.0.0.1:4312",
   sandboxWorkerToken: process.env.SANDBOX_WORKER_TOKEN ?? "",
   sandboxHostDataDir: process.env.SANDBOX_HOST_DATA_DIR,

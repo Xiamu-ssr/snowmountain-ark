@@ -26,11 +26,11 @@
 | --- | --- |
 | Agents | 模型、Prompt、能力组合与不可变版本历史 |
 | Sessions | 持久对话、任务队列、事件流、运行时间线与 Token 统计 |
-| Environments / Sandbox | Session 工作区、资源限制与命令隔离 |
-| Credentials Vault | 加密凭证、显式引用与 OAuth 刷新 |
-| Memory | 与 Session 绑定的长期事实、偏好和研究记录 |
+| Environments / Sandbox | 依赖镜像、普通变量、初始化脚本、Session 环境快照与命令隔离 |
+| Credentials Vault | MCP OAuth/静态凭证、ENV 能力、显式引用与不可回读密文 |
+| Memory | 与 Session 绑定的虚拟 Markdown 路径树，保存长期事实、偏好和研究记录 |
 | 平台管理 | 租户、模型 Endpoint、模型目录、Runtime 与审计 |
-| 雪山 Market | 从独立 Git-first 能力目录选择 Skill / MCP / Tool / Agent |
+| 雪山 Market | 管理员浏览独立 Git-first 的 MCP / Skill / Plugin / CLI 资产目录 |
 
 ## 运行边界
 
@@ -42,20 +42,21 @@ flowchart LR
     H --> L["LLM Provider"]
     H --> P["Policy / MCP / Vault Proxy"]
     H --> W["认证 Sandbox Worker"]
-    W --> S["临时 Docker Sandbox"]
+    W --> S["Session Docker Sandbox"]
     M["雪山 Market Catalog"] --> C
 ```
 
 - **Ark 不是 Git-first。** Agent、版本、Session、Memory、Vault 等运行事实存储在数据库中。
 - **Market 是 Git-first。** 能力声明、版本、权限与安装说明以 Git 中的 Manifest / OKF 为事实源，再构建为静态站点和 HTTP Catalog。
 - **Session 不固定 Agent Version。** 版本属于 Agent；Session 绑定 Agent，并在新一轮运行时解析当前版本。
-- **Sandbox 是工具，不是 Agent 本体。** 命令进入隔离容器；模型、MCP 与凭证代理位于 Sandbox 外。
+- **Environment 是内置 Tool 的执行模板。** Session 创建时固化依赖、变量、初始化脚本和 ENV Credential 引用；MCP 始终由控制面 Proxy 调用，不经过 Sandbox。
+- **Vault 不是统一注入。** 模型/MCP 明文留在控制面；只有显式绑定的 ENV Credential 会临时进入 Sandbox 命令，容器内代码因此可以使用它。
 
 ## 雪山 Market
 
 [![雪山 Market 真实首页](./docs/assets/readme/market.jpg)](https://xiamu-ssr.github.io/snowmountain-market/)
 
-Market 当前汇聚 Skill 与 MCP 等能力，并保留来源、分类、标签、权限和安装说明。Ark 通过 Catalog Endpoint 消费市场数据，但不隐式安装第三方能力。
+Market 固定收纳 MCP、Skill、Plugin、CLI 四类可移植资产，并把类内二级分类、标签和来源溯源分开。Ark 仅允许管理员访问 Catalog 与依赖图，也不会隐式安装第三方能力。
 
 ## 快速开始
 
@@ -73,7 +74,7 @@ pnpm dev
 - API：`http://127.0.0.1:4310`
 - 健康检查：`http://127.0.0.1:4310/health`
 
-生产部署使用 [`deploy/docker-compose.prod.yml`](./deploy/docker-compose.prod.yml)，完整步骤见 [`deploy/README.md`](./deploy/README.md)。API 持有 Vault / 模型凭证但没有 Docker Socket；Worker 持有 Docker Socket，但只接收 Sandbox 与搜索所需配置。
+生产部署使用 [`deploy/docker-compose.prod.yml`](./deploy/docker-compose.prod.yml)，完整步骤见 [`deploy/README.md`](./deploy/README.md)。API 持有 Vault 主密钥但没有 Docker Socket；Worker 持有 Docker Socket，不能枚举 Vault，但会瞬时接收当前命令显式引用的 ENV Credential。
 
 ## 模型与联网搜索
 

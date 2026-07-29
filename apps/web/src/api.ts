@@ -104,17 +104,17 @@ export const api = {
   stop(sessionId: string): Promise<{ stopped: boolean }> {
     return request(`/v1/sessions/${sessionId}/stop`, { method: "POST" });
   },
-  validateCredential(body: { serverUrl: string; usage?: "mcp" | "model" | "generic"; authType: "bearer" | "oauth"; secret?: string; tokenUrl?: string; clientId?: string; clientSecret?: string; scopes?: string[] }): Promise<{ valid: boolean; status?: number; checkedAt?: string }> {
+  validateCredential(body: unknown): Promise<{ valid: boolean; status?: number; checkedAt?: string; validationReceipt?: string }> {
     return request("/v1/credentials/validate", { method: "POST", body: JSON.stringify(body) });
   },
-  addMemory<T>(storeId: string, body: unknown): Promise<T> {
-    return request(`/v1/memory-stores/${storeId}/memories`, { method: "POST", body: JSON.stringify(body) });
+  addMemoryFile<T>(storeId: string, body: unknown): Promise<T> {
+    return request(`/v1/memory-stores/${storeId}/files`, { method: "POST", body: JSON.stringify(body) });
   },
-  updateMemory<T>(storeId: string, memoryId: string, body: unknown): Promise<T> {
-    return request(`/v1/memory-stores/${storeId}/memories/${memoryId}`, { method: "PATCH", body: JSON.stringify(body) });
+  updateMemoryFile<T>(storeId: string, fileId: string, body: unknown): Promise<T> {
+    return request(`/v1/memory-stores/${storeId}/files/${fileId}`, { method: "PATCH", body: JSON.stringify(body) });
   },
-  removeMemory(storeId: string, memoryId: string): Promise<{ deleted: boolean }> {
-    return request(`/v1/memory-stores/${storeId}/memories/${memoryId}`, { method: "DELETE" });
+  removeMemoryFile(storeId: string, fileId: string): Promise<{ deleted: boolean }> {
+    return request(`/v1/memory-stores/${storeId}/files/${fileId}`, { method: "DELETE" });
   },
   monitoring(agentId?: string): Promise<MonitoringSummary> {
     return request(`/v1/monitoring/summary${agentId ? `?agentId=${encodeURIComponent(agentId)}` : ""}`);

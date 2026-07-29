@@ -15,7 +15,7 @@ import { decidePolicy } from "./policy.js";
 import { Sandbox } from "./sandbox.js";
 import type { AgentRuntime } from "./runtime.js";
 import { effectiveBuiltinTools } from "./tools.js";
-import { openSecret } from "./vault.js";
+import { environmentSecretValues, openSecret, redactSecrets } from "./vault.js";
 
 interface TextPayload {
   content: string;
@@ -69,7 +69,7 @@ export class Harness implements AgentRuntime {
     const currentAgent = this.store.get<Agent>(session.agentId);
     const version = currentAgent?.activeVersion ?? currentAgent?.version ?? 1;
     const agent = this.store.getAgentVersion(session.agentId, version) ?? currentAgent;
-    const environment = this.store.get<Environment>(session.environmentId);
+    const environment = session.environmentSnapshot;
     if (!agent || !environment) throw new Error("Session dependencies are missing");
     if (session.status === "running" || session.status === "waiting_approval") throw new Error("Session is already running");
 
@@ -163,7 +163,7 @@ export class Harness implements AgentRuntime {
       return;
     }
 
-    const memoryCount = this.boundMemories(session).reduce((sum, store) => sum + store.memories.length, 0);
+    const memoryCount = this.boundMemories(session).reduce((sum, store) => sum + store.files.length, 0);
     this.assistant(
       session.id,
       `我是 ${agent.name}。当前 Agent 版本为 V${agent.version}，使用 ${agent.model.name}，绑定环境 ${environment.name}，可读取 ${memoryCount} 条显式长期记忆。这条回复来自本地确定性 Harness；配置 OpenAI-compatible endpoint 与服务端 Credential 后可切换真实模型循环。`
@@ -185,9 +185,11 @@ export class Harness implements AgentRuntime {
     this.store.appendEvent(session.id, "policy", { callId: call.id, ...effectiveDecision });
     if (decision.effect === "deny") throw new Error(`deny: ${decision.reason}`);
     this.store.appendEvent<ToolUsePayload>(session.id, "tool_use", { call });
-    const result = await this.sandbox.execute(call, session, environment);
-    this.store.appendEvent(session.id, "tool_result", { callId: call.id, name, result });
-    return result;
+    const secretEnvironment = environmentSecretValues(this.store, environment);
+    const result = await this.sandbox.execute(call, session, environment, secretEnvironment);
+    const safeResult = redactSecrets(result, Object.values(secretEnvironment));
+    this.store.appendEvent(session.id, "tool_result", { callId: call.id, name, result: safeResult });
+    return safeResult;
   }
 
   private async waitForApproval(sessionId: string, call: ToolCall, reason: string): Promise<void> {
@@ -218,7 +220,7 @@ export class Harness implements AgentRuntime {
   private memoryContext(session: Session): string {
     const lines = this.boundMemories(session).flatMap((store) => [
       `Memory Store: ${store.name}`,
-      ...store.memories.map((memory) => `- ${memory.title}: ${memory.content}`)
+      ...store.files.map((file) => `File ${file.path}:\n${file.content}`)
     ]);
     return lines.join("\n").slice(0, 12_000);
   }
@@ -227,8 +229,6 @@ export class Harness implements AgentRuntime {
     const platformEndpoint = agent.model.endpointId ? this.store.get<ModelEndpoint>(agent.model.endpointId, "system") : undefined;
     const apiKey = platformEndpoint?.apiKeyCiphertext
       ? openSecret(platformEndpoint.apiKeyCiphertext)
-      : agent.model.credentialId
-      ? await this.mcp.resolveCredential(agent.model.credentialId)
       : process.env.MODEL_API_KEY;
     if (!apiKey) throw new Error("管理员尚未为所选模型 Endpoint 配置凭证");
     const baseUrl = (platformEndpoint?.baseUrl ?? agent.model.baseUrl ?? "https://api.openai.com/v1").replace(/\/$/, "");
@@ -349,8 +349,6 @@ export class Harness implements AgentRuntime {
       const platformEndpoint = subagent.model.endpointId ? this.store.get<ModelEndpoint>(subagent.model.endpointId, "system") : undefined;
       const apiKey = platformEndpoint?.apiKeyCiphertext
         ? openSecret(platformEndpoint.apiKeyCiphertext)
-        : subagent.model.credentialId
-        ? await this.mcp.resolveCredential(subagent.model.credentialId)
         : process.env.MODEL_API_KEY;
       if (!apiKey) throw new Error("管理员尚未为子 Agent 所选模型 Endpoint 配置凭证");
       const baseUrl = (platformEndpoint?.baseUrl ?? subagent.model.baseUrl ?? "https://api.openai.com/v1").replace(/\/$/, "");

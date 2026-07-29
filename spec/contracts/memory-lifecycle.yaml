@@ -2,14 +2,14 @@ dsl: snowmountain.spec/v1
 kind: data-lifecycle
 metadata:
   id: memory.lifecycle
-  title: 显式长期 Memory 生命周期
-  status: partial
+  title: Markdown 路径树长期 Memory 生命周期
+  status: verified
   owners: [memory]
   tags: [memory, session, provenance]
 intent:
-  summary: 长期 Memory 是有来源的显式资源，不是对话历史的隐形副本。
+  summary: 一个 Memory Store 是一棵虚拟 Markdown 文件树；路径组织知识，文件内容进入显式绑定的 Session 上下文。
   outcomes:
-    - Session 创建时绑定零到多个 Memory Store，并读取其中当前条目。
+    - Session 创建时绑定零到多个 Memory Store，并按绝对 Markdown 路径读取其中当前文件。
     - 在自动抽取策略被单独规范和审查前，写入只允许显式 API/UI 操作。
   nonGoals:
     - 自动把模型上下文 compact 当作可持久化的跨 Session Memory。
@@ -20,23 +20,25 @@ contract:
   entity: memory-store
   sourceOfTruth: sqlite-resource-memory-store
   writes:
-    - { actor: authenticated-human-or-api, action: create_update_delete_memory_entry, condition: explicit_write_with_audit }
+    - { actor: authenticated-human-or-api, action: create_update_delete_markdown_file, condition: explicit_write_with_audit }
   reads:
-    - { actor: bound-session-runtime, action: load_memory_entries, condition: memory_store_id_bound_at_session_creation }
+    - { actor: bound-session-runtime, action: load_path_and_markdown_content, condition: memory_store_id_bound_at_session_creation }
   extraction:
     mode: disabled
     policy: 当前不存在 Session 到 Memory 的自动抽取；未来抽取器必须在新 Spec 中定义来源、置信度、去重、隐私与人类控制语义。
-  retention: 显式条目持续保存，直至通过认证的删除操作移除；Session 事件日志仍是独立数据源。
+  retention: 显式文件持续保存，直至通过认证的删除操作移除；Session 事件日志仍是独立数据源。
 implementation:
   code:
     - apps/api/src/app.ts
     - apps/api/src/harness.ts
     - apps/web/src/pages/Resources.tsx
   notes:
-    - 当前 UI 支持显式 Memory 增删改查与 Session 绑定。
+    - UI 用路径树浏览文件，支持在线编辑与导入 Markdown；旧 entry 数据一次迁移到 /legacy 路径后不再提供旧 API。
+    - 文件形态为 id、唯一绝对 .md path、Markdown content、createdAt、updatedAt；例如 /preferences/formatting.md。
 verification:
   tests:
     - apps/api/test/api.test.ts
   assertions:
-    - { id: no-implicit-write, assertion: 执行 Session 交互不得静默创建 Memory 条目。 }
+    - { id: no-implicit-write, assertion: 执行 Session 交互不得静默创建 Memory 文件。 }
     - { id: explicit-binding, assertion: 只有 Session 明确绑定的 Memory Store 才能进入 Runtime 上下文。 }
+    - { id: canonical-path, assertion: 每个文件必须有唯一的绝对 .md 路径，拒绝重复路径和路径穿越。 }

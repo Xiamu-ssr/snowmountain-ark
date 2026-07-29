@@ -35,7 +35,6 @@ export interface ModelConfig {
   provider: "mock" | "openai-compatible";
   name: string;
   baseUrl?: string | undefined;
-  credentialId?: string | undefined;
   endpointId?: string | undefined;
   displayName?: string | undefined;
   contextWindow?: number | undefined;
@@ -77,13 +76,21 @@ export interface Agent extends BaseResource {
 export interface EnvironmentVariable {
   key: string;
   value: string;
-  secret: boolean;
+}
+
+export type EnvironmentPackageManager = "pip" | "apt" | "cargo" | "gem" | "go" | "npm";
+
+export interface EnvironmentDependency {
+  manager: EnvironmentPackageManager;
+  name: string;
 }
 
 export interface Environment extends BaseResource {
   kind: "environment";
-  packages: string[];
+  dependencies: EnvironmentDependency[];
   variables: EnvironmentVariable[];
+  initializationScript: string;
+  credentialIds: string[];
   networkAllowlist: string[];
   filesystemMode: "read-only" | "read-write" | "read-write-no-delete";
 }
@@ -92,36 +99,55 @@ export interface Vault extends BaseResource {
   kind: "vault";
 }
 
-export interface Credential extends BaseResource {
+interface CredentialBase extends BaseResource {
   kind: "credential";
   vaultId: string;
-  usage?: "mcp" | "model" | "generic" | undefined;
-  serverUrl: string;
-  authType: "bearer" | "oauth";
   secretCiphertext: string;
-  mcpServerId?: string | undefined;
-  mcpServerName?: string | undefined;
+  validationStatus: "unvalidated" | "valid" | "invalid";
+  lastValidatedAt?: string | undefined;
+}
+
+export interface CredentialMcpServer {
+  id: string;
+  name: string;
+  url: string;
+}
+
+export interface McpStaticCredential extends CredentialBase {
+  credentialType: "mcp-static";
+  mcpServer: CredentialMcpServer;
+}
+
+export interface McpOAuthCredential extends CredentialBase {
+  credentialType: "mcp-oauth";
+  mcpServer: CredentialMcpServer;
   clientId?: string | undefined;
   clientSecretCiphertext?: string | undefined;
   tokenUrl?: string | undefined;
   scopes?: string[] | undefined;
   expiresAt?: string | undefined;
-  validationStatus?: "unvalidated" | "valid" | "invalid" | undefined;
-  lastValidatedAt?: string | undefined;
 }
 
-export interface MemoryEntry {
+export interface EnvironmentCredential extends CredentialBase {
+  credentialType: "environment";
+  variableName: string;
+  egressPolicy: "restricted" | "unrestricted";
+  allowedDomains: string[];
+}
+
+export type Credential = McpStaticCredential | McpOAuthCredential | EnvironmentCredential;
+
+export interface MemoryFile {
   id: string;
-  title: string;
+  path: string;
   content: string;
-  tags: string[];
   createdAt: string;
-  updatedAt?: string | undefined;
+  updatedAt: string;
 }
 
 export interface MemoryStore extends BaseResource {
   kind: "memory-store";
-  memories: MemoryEntry[];
+  files: MemoryFile[];
 }
 
 export type SessionStatus = "idle" | "queued" | "running" | "waiting_approval" | "failed" | "stopped";
@@ -188,9 +214,9 @@ export interface PendingApproval {
 export interface Session extends BaseResource {
   kind: "session";
   agentId: string;
-  /** Legacy field retained for stored-data compatibility; runtime ignores it. */
-  agentVersion?: number | undefined;
   environmentId: string;
+  /** Immutable execution template captured when the Session is created. */
+  environmentSnapshot: Environment;
   memoryStoreIds: string[];
   status: SessionStatus;
   inputTokens: number;
@@ -259,11 +285,12 @@ export interface PolicyDecision {
 
 export interface MarketEntry {
   id: string;
-  type: "skill" | "mcp" | "tool" | "agent";
+  type: "mcp" | "skill" | "plugin" | "cli";
   title: string;
   description: string;
   version: string;
   tags: string[];
+  badges?: string[] | undefined;
   category?: string | undefined;
   provider?: string | undefined;
   registry?: string | undefined;
@@ -297,7 +324,7 @@ export interface MarketCatalog {
   format?: string;
   items: MarketEntry[];
   sources?: MarketSource[] | undefined;
-  summary?: { entries: number; types: Record<string, number>; categories: Record<string, number> } | undefined;
+  summary?: { entries: number; types: Record<string, number>; categoriesByType: Record<string, Record<string, number>> } | undefined;
   offline?: boolean | undefined;
   source?: string | undefined;
   endpoint?: string | undefined;
