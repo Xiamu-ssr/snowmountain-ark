@@ -58,6 +58,29 @@ test("rejects deletion of a resource referenced by a session", async () => {
   }
 });
 
+test("resets managed data without deleting platform model and runtime configuration", async () => {
+  const root = await mkdtemp(join(tmpdir(), "snowmountain-reset-"));
+  const databasePath = join(root, "test.db");
+  const app = await buildApp({ databasePath, dataDir: root, seed: true });
+  await app.close();
+  const store = new Store(databasePath);
+  try {
+    const deleted = store.resetManagedData();
+    assert.equal(deleted.agent ?? 0, 1);
+    assert.equal(deleted.session ?? 0, 1);
+    assert.equal(deleted.environment ?? 0, 1);
+    assert.equal(store.count("agent"), 0);
+    assert.equal(store.count("session"), 0);
+    assert.equal(store.count("model-endpoint"), 1);
+    assert.equal(store.count("runtime-profile"), 2);
+    assert.equal((store.db.prepare("SELECT COUNT(*) AS count FROM agent_versions").get() as { count: number }).count, 0);
+    assert.equal((store.db.prepare("SELECT COUNT(*) AS count FROM session_events").get() as { count: number }).count, 0);
+  } finally {
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("models Memory Stores as unique canonical Markdown paths", async () => {
   const root = await mkdtemp(join(tmpdir(), "snowmountain-memory-tree-"));
   const app = await buildApp({ databasePath: join(root, "test.db"), dataDir: root, seed: true });

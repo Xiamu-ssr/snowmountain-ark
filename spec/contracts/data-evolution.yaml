@@ -1,0 +1,46 @@
+dsl: snowmountain.spec/v1
+kind: data-lifecycle
+metadata:
+  id: data.evolution
+  title: 控制面数据演进与破坏式升级
+  status: verified
+  owners: [control-plane]
+  tags: [data, migration, reset, deployment]
+intent:
+  summary: Ark 不在运行时代码中长期保留旧数据结构兼容分支；升级必须在部署边界完成显式迁移，或在备份后删除并重建 Managed Data。
+  outcomes:
+    - 每次破坏性数据结构变更都选择一次性迁移或显式重置，完成后应用只读取当前结构。
+    - 重置 Managed Data 时保留平台模型 Endpoint、Runtime Profile、用户、审计和密钥配置。
+    - Agent、Session、Environment、Memory、Vault、Credential、API Key 及事件/队列/版本数据可作为一个一致性单元删除。
+  nonGoals:
+    - 在前端用默认值、字段别名或双写长期兼容旧资源。
+    - 没有备份和显式确认就自动清空生产数据。
+knowledge: []
+specRefs: [session.lifecycle, environment.execution, memory.lifecycle]
+contract:
+  entity: control-plane-managed-data
+  sourceOfTruth: sqlite-resource-and-event-store
+  writes:
+    - { actor: deployment-operator, action: migrate_or_reset_before_startup, condition: backup_exists_and_target_schema_is_declared }
+    - { actor: maintenance-cli, action: reset_managed_data, condition: explicit_confirm_flag }
+  reads:
+    - { actor: ark-runtime, action: read_current_schema_only, condition: deployment_migration_or_reset_completed }
+  extraction:
+    mode: disabled
+    policy: 不从旧字段推断或补齐当前资源；需要保留的数据必须由一次性迁移脚本明确转换。
+  retention: 平台配置、用户与审计默认保留；Managed Data 按部署决策整体迁移或删除，删除前必须备份数据库。
+implementation:
+  code:
+    - apps/api/src/db.ts
+    - apps/api/src/maintenance/reset-managed-data.ts
+    - apps/web/src/pages/Environments.tsx
+  notes:
+    - reset-managed-data CLI 会清理 Managed Resources、Agent Version、Session Event、Interaction Job 与 Workspace，然后创建当前验收所需的股票研究 Agent 和 Environment。
+    - 页面只接受当前 Environment 契约；遇到旧结构显示迁移错误，不做字段级兼容。
+verification:
+  tests:
+    - apps/api/test/api.test.ts
+  assertions:
+    - { id: preserve-platform-config, assertion: Managed Data 重置后 Model Endpoint 与 Runtime Profile 必须保留。 }
+    - { id: remove-runtime-state, assertion: 重置后 Agent、Session、Environment 及其版本、事件和队列数据必须全部删除。 }
+    - { id: no-environment-shim, assertion: 旧 Environment 结构必须被拒绝并提示迁移或重置，不能静默补默认字段。 }

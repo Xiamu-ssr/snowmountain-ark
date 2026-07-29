@@ -280,6 +280,26 @@ export class Store {
     return Number(result.changes) > 0;
   }
 
+  resetManagedData(): Record<string, number> {
+    const counts = Object.fromEntries((this.db.prepare(
+      "SELECT kind, COUNT(*) AS count FROM resources WHERE kind NOT IN ('model-endpoint', 'runtime-profile') GROUP BY kind"
+    ).all() as Array<{ kind: string; count: number }>).map((row) => [row.kind, row.count]));
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.exec(`
+        DELETE FROM session_events;
+        DELETE FROM interaction_jobs;
+        DELETE FROM agent_versions;
+        DELETE FROM resources WHERE kind NOT IN ('model-endpoint', 'runtime-profile');
+      `);
+      this.db.exec("COMMIT");
+      return counts;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   saveAgentVersion(agent: Agent): void {
     this.db.prepare(
       "INSERT OR REPLACE INTO agent_versions(agent_id, version, data, created_at) VALUES(?, ?, ?, ?)"

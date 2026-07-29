@@ -33,7 +33,7 @@ implementation:
     - apps/api/src/harness.ts
     - apps/web/src/pages/Resources.tsx
   notes:
-    - UI 用路径树浏览文件，支持在线编辑与导入 Markdown；旧 entry 数据一次迁移到 /legacy 路径后不再提供旧 API。
+    - UI 用路径树浏览文件，支持在线编辑与导入 Markdown；运行时只接受当前 files 路径树结构。
     - 文件形态为 id、唯一绝对 .md path、Markdown content、createdAt、updatedAt；例如 /preferences/formatting.md。
 verification:
   tests:

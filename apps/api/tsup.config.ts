@@ -1,7 +1,10 @@
 import { defineConfig } from "tsup";
 
 export default defineConfig({
-  entry: ["src/server.ts"],
+  entry: {
+    server: "src/server.ts",
+    "reset-managed-data": "src/maintenance/reset-managed-data.ts"
+  },
   format: ["esm"],
   platform: "node",
   target: "node24",

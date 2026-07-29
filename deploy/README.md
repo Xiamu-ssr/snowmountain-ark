@@ -86,6 +86,26 @@ starting the stack. The queue retains jobs that were still queued; jobs that
 had begun execution are marked failed after restart and require an explicit
 retry so tool side effects are never silently replayed.
 
+## Breaking data upgrades
+
+Ark does not keep old resource shapes alive with runtime compatibility code.
+For a breaking schema change, take an online backup and either run the release's
+one-shot migration or explicitly reset Managed Data before starting the new API.
+The reset keeps users, audit records, model Endpoints and Runtime Profiles, but
+deletes Agents, Sessions, Environments, Memory, Vault/Credentials, API Keys,
+Agent versions, Session events, queued jobs and Session workspaces.
+
+```sh
+./backup.sh
+docker compose --env-file .env.production -f docker-compose.prod.yml stop web api
+docker compose --env-file .env.production -f docker-compose.prod.yml run --rm --no-deps api \
+  node apps/api/dist/reset-managed-data.js --confirm=RESET
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d api web
+```
+
+Never add a frontend default-value shim or API dual-read path as a substitute
+for that deployment step.
+
 ## Security invariants
 
 - only host Nginx and loopback port `4311` are reachable from outside the Compose network;

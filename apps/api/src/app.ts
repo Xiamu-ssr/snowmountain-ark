@@ -288,21 +288,6 @@ function seedStore(store: Store): void {
   });
 }
 
-function migrateMemoryStoresToPathTree(store: Store): void {
-  for (const memoryStore of store.list<MemoryStore>("memory-store")) {
-    if (Array.isArray(memoryStore.files)) continue;
-    const legacy = (memoryStore as unknown as { memories?: Array<{ id: string; title?: string; content: string; createdAt: string; updatedAt?: string }> }).memories ?? [];
-    const files = legacy.map((memory) => ({
-      id: memory.id,
-      path: `/legacy/${memory.id}.md`,
-      content: memory.content,
-      createdAt: memory.createdAt,
-      updatedAt: memory.updatedAt ?? memory.createdAt
-    }));
-    store.update<MemoryStore>(memoryStore.id, { files, memories: undefined } as unknown as Partial<MemoryStore>);
-  }
-}
-
 function modelCatalog(store: Store): ModelCatalogItem[] {
   return store.list<ModelEndpoint>("model-endpoint", "system")
     .filter((endpoint) => endpoint.enabled)
@@ -345,7 +330,6 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
   const store = new Store(options.databasePath ?? resolve(config.dataDir, "snowmountain.db"));
   const specBundle = loadSpecBundle(config.specBundlePath);
   if (options.seed ?? true) seedStore(store);
-  migrateMemoryStoresToPathTree(store);
   store.recoverInterruptedSessions();
   store.reconcileSessionTokenUsage();
   const sandbox = new Sandbox({

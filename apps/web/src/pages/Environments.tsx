@@ -15,6 +15,24 @@ const managers: EnvironmentPackageManager[] = ["pip", "apt", "cargo", "gem", "go
 const emptyDependency = (): EnvironmentDependency => ({ manager: "pip", name: "" });
 const emptyVariable = (): EnvironmentVariable => ({ key: "", value: "" });
 
+function requireCurrentEnvironment(value: unknown): Environment {
+  const environment = value as Partial<Environment> | null;
+  if (!environment || environment.kind !== "environment"
+    || !Array.isArray(environment.dependencies)
+    || !Array.isArray(environment.variables)
+    || !Array.isArray(environment.credentialIds)
+    || !Array.isArray(environment.networkAllowlist)
+    || typeof environment.initializationScript !== "string"
+    || !["read-only", "read-write", "read-write-no-delete"].includes(environment.filesystemMode ?? "")) {
+    throw new Error("Environment 数据版本不匹配，请先执行数据迁移或重置；旧结构不会由前端兼容。");
+  }
+  return environment as Environment;
+}
+
+function requireCurrentEnvironments(values: unknown[]): Environment[] {
+  return values.map(requireCurrentEnvironment);
+}
+
 export function EnvironmentsPage() {
   const [items, setItems] = useState<Environment[]>([]);
   const [search, setSearch] = useState("");
@@ -22,7 +40,13 @@ export function EnvironmentsPage() {
   const [error, setError] = useState("");
   const [form, setForm] = useState({ name: "", description: "" });
   const navigate = useNavigate();
-  const load = useCallback(() => api.list<Environment>("environments").then((result) => setItems(result.items)).catch((reason: Error) => setError(reason.message)), []);
+  const load = useCallback(() => api.list<Environment>("environments").then((result) => {
+    setItems(requireCurrentEnvironments(result.items));
+    setError("");
+  }).catch((reason: Error) => {
+    setItems([]);
+    setError(reason.message);
+  }), []);
   useEffect(() => { void load(); }, [load]);
   const create = async () => {
     try {
@@ -80,15 +104,16 @@ export function EnvironmentDetailPage() {
     api.list<Session>("sessions"),
     api.list<Credential>("credentials")
   ]).then(([environment, sessionResult, credentialResult]) => {
+    const currentEnvironment = requireCurrentEnvironment(environment);
     const envCredentials = credentialResult.items.filter((credential): credential is EnvironmentCredential => credential.credentialType === "environment");
-    setItem(environment);
+    setItem(currentEnvironment);
     setSessions(sessionResult.items.filter((session) => session.environmentId === id));
     setCredentials(envCredentials);
-    setVariables(environment.variables);
-    setCredentialIds(environment.credentialIds);
-    setDependencies(environment.dependencies);
-    setInitializationScript(environment.initializationScript);
-    setMeta({ name: environment.name, description: environment.description });
+    setVariables(currentEnvironment.variables);
+    setCredentialIds(currentEnvironment.credentialIds);
+    setDependencies(currentEnvironment.dependencies);
+    setInitializationScript(currentEnvironment.initializationScript);
+    setMeta({ name: currentEnvironment.name, description: currentEnvironment.description });
   }).catch((reason: Error) => setError(reason.message)), [id]);
   useEffect(() => { void load(); }, [load]);
 

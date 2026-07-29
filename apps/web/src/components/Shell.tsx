@@ -2,7 +2,8 @@ import {
   Bot, Box, Brain, ChevronDown, CircleHelp, FileCode2, Fingerprint, GitFork,
   KeyRound, Layers3, MountainSnow, Search, ServerCog, Store, Workflow
 } from "lucide-react";
-import { Link, NavLink, Outlet } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
+import { Component, type ErrorInfo, type ReactNode } from "react";
 import { api } from "../api";
 import { useAuth } from "./Auth";
 
@@ -14,8 +15,24 @@ const managedNav = [
   { to: "/memory", label: "Memory", icon: Brain }
 ];
 
+class RouteErrorBoundary extends Component<{ children: ReactNode }, { error?: Error }> {
+  state: { error?: Error } = {};
+
+  static getDerivedStateFromError(error: Error) { return { error }; }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("Route rendering failed", error, info.componentStack);
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    return <div className="page route-crash"><strong>页面渲染失败</strong><p>{this.state.error.message}</p><button className="button primary" onClick={() => window.location.reload()}>重新加载</button></div>;
+  }
+}
+
 export function Shell() {
   const auth = useAuth();
+  const location = useLocation();
   const nav = auth.role === "admin"
     ? [...managedNav, { to: "/market", label: "雪山 Market", icon: Store }, { to: "/dependencies", label: "Dependencies", icon: GitFork }, { to: "/admin", label: "平台管理", icon: ServerCog }]
     : managedNav;
@@ -50,7 +67,7 @@ export function Shell() {
           <small>{auth.role === "admin" ? "Platform control · tenants · models" : `Tenant · ${auth.tenantId ?? "default"}`}<br />Durable Session · Sandbox as tool</small>
         </div>
       </aside>
-      <main className="main-content"><Outlet /></main>
+      <main className="main-content"><RouteErrorBoundary key={location.pathname}><Outlet /></RouteErrorBoundary></main>
     </div>
   );
 }

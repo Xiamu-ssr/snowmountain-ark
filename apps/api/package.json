@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "start": "node dist/server.js",
+    "maintenance:reset-stock": "node dist/reset-managed-data.js --confirm=RESET",
     "build": "tsup --config tsup.config.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --test --import tsx test/*.test.ts"
