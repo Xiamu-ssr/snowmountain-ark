@@ -10,6 +10,7 @@ intent:
   summary: Ark 不在运行时代码中长期保留旧数据结构兼容分支；升级必须在部署边界完成显式迁移，或在备份后删除并重建 Managed Data。
   outcomes:
     - 每次破坏性数据结构变更都选择一次性迁移或显式重置，完成后应用只读取当前结构。
+    - 每次生产发布先完整停止旧 Compose 服务和 Session 运行容器，再启动唯一一套新服务，避免小内存主机同时运行新旧实例。
     - 重置 Managed Data 时保留平台模型 Endpoint、Runtime Profile、用户、审计和密钥配置。
     - Agent、Session、Environment、Memory、Vault、Credential、API Key 及事件/队列/版本数据可作为一个一致性单元删除。
   nonGoals:
@@ -34,9 +35,11 @@ implementation:
     - apps/api/src/db.ts
     - apps/api/src/maintenance/reset-managed-data.ts
     - apps/web/src/pages/Environments.tsx
+    - deploy/deploy.sh
   notes:
     - reset-managed-data CLI 会清理 Managed Resources、Agent Version、Session Event、Interaction Job 与 Workspace，然后创建当前验收所需的股票研究 Agent 和 Environment。
     - 页面只接受当前 Environment 契约；遇到旧结构显示迁移错误，不做字段级兼容。
+    - deploy.sh 在构建前 down 旧 Compose 栈并删除可惰性重建的 Session 容器；不删除 bind mount 数据，也不重启独立 Quick Tunnel。
 verification:
   tests:
     - apps/api/test/api.test.ts
@@ -44,3 +47,4 @@ verification:
     - { id: preserve-platform-config, assertion: Managed Data 重置后 Model Endpoint 与 Runtime Profile 必须保留。 }
     - { id: remove-runtime-state, assertion: 重置后 Agent、Session、Environment 及其版本、事件和队列数据必须全部删除。 }
     - { id: no-environment-shim, assertion: 旧 Environment 结构必须被拒绝并提示迁移或重置，不能静默补默认字段。 }
+    - { id: single-production-stack, assertion: 生产部署过程中不得让上一版和下一版 Compose 服务并行常驻。 }

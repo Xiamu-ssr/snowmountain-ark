@@ -12,7 +12,11 @@ The production layout deliberately separates the credential-bearing API from the
 
 1. Copy `.env.production.example` to `.env.production` and generate all secret values.
 2. Ensure `ARK_HOST_DATA_DIR` is the absolute host path to `deploy/data`.
-3. Run `docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build` from this directory.
+3. Run `./deploy.sh` from this directory. It backs up SQLite, completely stops
+   and removes the previous Compose stack and Session runtime containers, then
+   builds and starts exactly one new stack. Bind-mounted data and backups are
+   retained. This intentionally trades a short outage for predictable memory
+   use on a small host; do not deploy with a second `docker compose up` command.
 4. Make the existing catch-all Nginx server also listen on loopback port `8088`,
    then install `nginx-snowmountain-ark-acme.conf`. This preserves the server's
    existing direct-IP routes while giving the exact IP vhost ownership of ACME.
@@ -47,6 +51,11 @@ docker logs snowmountain-ark-tunnel
 Quick Tunnel hostnames are ephemeral and intended for acceptance testing. A
 stable production hostname requires a named Cloudflare Tunnel or a controlled,
 compliant domain; neither should be silently inferred from source code.
+
+The Quick Tunnel container is not part of the application Compose stack and is
+left running by `deploy.sh`. Keeping that one connector alive preserves its
+temporary hostname while the application behind it is replaced. If the tunnel
+container restarts, Cloudflare assigns a different random hostname.
 
 The app is built with `VITE_BASE_PATH=/ark/` and `VITE_API_URL=/ark`. The API and Worker have no public host ports.
 

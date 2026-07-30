@@ -591,6 +591,7 @@
         "summary": "Ark 不在运行时代码中长期保留旧数据结构兼容分支；升级必须在部署边界完成显式迁移，或在备份后删除并重建 Managed Data。",
         "outcomes": [
           "每次破坏性数据结构变更都选择一次性迁移或显式重置，完成后应用只读取当前结构。",
+          "每次生产发布先完整停止旧 Compose 服务和 Session 运行容器，再启动唯一一套新服务，避免小内存主机同时运行新旧实例。",
           "重置 Managed Data 时保留平台模型 Endpoint、Runtime Profile、用户、审计和密钥配置。",
           "Agent、Session、Environment、Memory、Vault、Credential、API Key 及事件/队列/版本数据可作为一个一致性单元删除。"
         ],
@@ -637,11 +638,13 @@
         "code": [
           "apps/api/src/db.ts",
           "apps/api/src/maintenance/reset-managed-data.ts",
-          "apps/web/src/pages/Environments.tsx"
+          "apps/web/src/pages/Environments.tsx",
+          "deploy/deploy.sh"
         ],
         "notes": [
           "reset-managed-data CLI 会清理 Managed Resources、Agent Version、Session Event、Interaction Job 与 Workspace，然后创建当前验收所需的股票研究 Agent 和 Environment。",
-          "页面只接受当前 Environment 契约；遇到旧结构显示迁移错误，不做字段级兼容。"
+          "页面只接受当前 Environment 契约；遇到旧结构显示迁移错误，不做字段级兼容。",
+          "deploy.sh 在构建前 down 旧 Compose 栈并删除可惰性重建的 Session 容器；不删除 bind mount 数据，也不重启独立 Quick Tunnel。"
         ]
       },
       "verification": {
@@ -660,11 +663,15 @@
           {
             "id": "no-environment-shim",
             "assertion": "旧 Environment 结构必须被拒绝并提示迁移或重置，不能静默补默认字段。"
+          },
+          {
+            "id": "single-production-stack",
+            "assertion": "生产部署过程中不得让上一版和下一版 Compose 服务并行常驻。"
           }
         ]
       },
       "sourcePath": "spec/contracts/data-evolution.yaml",
-      "source": "dsl: snowmountain.spec/v1\nkind: data-lifecycle\nmetadata:\n  id: data.evolution\n  title: 控制面数据演进与破坏式升级\n  status: verified\n  owners: [control-plane]\n  tags: [data, migration, reset, deployment]\nintent:\n  summary: Ark 不在运行时代码中长期保留旧数据结构兼容分支；升级必须在部署边界完成显式迁移，或在备份后删除并重建 Managed Data。\n  outcomes:\n    - 每次破坏性数据结构变更都选择一次性迁移或显式重置，完成后应用只读取当前结构。\n    - 重置 Managed Data 时保留平台模型 Endpoint、Runtime Profile、用户、审计和密钥配置。\n    - Agent、Session、Environment、Memory、Vault、Credential、API Key 及事件/队列/版本数据可作为一个一致性单元删除。\n  nonGoals:\n    - 在前端用默认值、字段别名或双写长期兼容旧资源。\n    - 没有备份和显式确认就自动清空生产数据。\nknowledge: []\nspecRefs: [session.lifecycle, environment.execution, memory.lifecycle]\ncontract:\n  entity: control-plane-managed-data\n  sourceOfTruth: sqlite-resource-and-event-store\n  writes:\n    - { actor: deployment-operator, action: migrate_or_reset_before_startup, condition: backup_exists_and_target_schema_is_declared }\n    - { actor: maintenance-cli, action: reset_managed_data, condition: explicit_confirm_flag }\n  reads:\n    - { actor: ark-runtime, action: read_current_schema_only, condition: deployment_migration_or_reset_completed }\n  extraction:\n    mode: disabled\n    policy: 不从旧字段推断或补齐当前资源；需要保留的数据必须由一次性迁移脚本明确转换。\n  retention: 平台配置、用户与审计默认保留；Managed Data 按部署决策整体迁移或删除，删除前必须备份数据库。\nimplementation:\n  code:\n    - apps/api/src/db.ts\n    - apps/api/src/maintenance/reset-managed-data.ts\n    - apps/web/src/pages/Environments.tsx\n  notes:\n    - reset-managed-data CLI 会清理 Managed Resources、Agent Version、Session Event、Interaction Job 与 Workspace，然后创建当前验收所需的股票研究 Agent 和 Environment。\n    - 页面只接受当前 Environment 契约；遇到旧结构显示迁移错误，不做字段级兼容。\nverification:\n  tests:\n    - apps/api/test/api.test.ts\n  assertions:\n    - { id: preserve-platform-config, assertion: Managed Data 重置后 Model Endpoint 与 Runtime Profile 必须保留。 }\n    - { id: remove-runtime-state, assertion: 重置后 Agent、Session、Environment 及其版本、事件和队列数据必须全部删除。 }\n    - { id: no-environment-shim, assertion: 旧 Environment 结构必须被拒绝并提示迁移或重置，不能静默补默认字段。 }\n"
+      "source": "dsl: snowmountain.spec/v1\nkind: data-lifecycle\nmetadata:\n  id: data.evolution\n  title: 控制面数据演进与破坏式升级\n  status: verified\n  owners: [control-plane]\n  tags: [data, migration, reset, deployment]\nintent:\n  summary: Ark 不在运行时代码中长期保留旧数据结构兼容分支；升级必须在部署边界完成显式迁移，或在备份后删除并重建 Managed Data。\n  outcomes:\n    - 每次破坏性数据结构变更都选择一次性迁移或显式重置，完成后应用只读取当前结构。\n    - 每次生产发布先完整停止旧 Compose 服务和 Session 运行容器，再启动唯一一套新服务，避免小内存主机同时运行新旧实例。\n    - 重置 Managed Data 时保留平台模型 Endpoint、Runtime Profile、用户、审计和密钥配置。\n    - Agent、Session、Environment、Memory、Vault、Credential、API Key 及事件/队列/版本数据可作为一个一致性单元删除。\n  nonGoals:\n    - 在前端用默认值、字段别名或双写长期兼容旧资源。\n    - 没有备份和显式确认就自动清空生产数据。\nknowledge: []\nspecRefs: [session.lifecycle, environment.execution, memory.lifecycle]\ncontract:\n  entity: control-plane-managed-data\n  sourceOfTruth: sqlite-resource-and-event-store\n  writes:\n    - { actor: deployment-operator, action: migrate_or_reset_before_startup, condition: backup_exists_and_target_schema_is_declared }\n    - { actor: maintenance-cli, action: reset_managed_data, condition: explicit_confirm_flag }\n  reads:\n    - { actor: ark-runtime, action: read_current_schema_only, condition: deployment_migration_or_reset_completed }\n  extraction:\n    mode: disabled\n    policy: 不从旧字段推断或补齐当前资源；需要保留的数据必须由一次性迁移脚本明确转换。\n  retention: 平台配置、用户与审计默认保留；Managed Data 按部署决策整体迁移或删除，删除前必须备份数据库。\nimplementation:\n  code:\n    - apps/api/src/db.ts\n    - apps/api/src/maintenance/reset-managed-data.ts\n    - apps/web/src/pages/Environments.tsx\n    - deploy/deploy.sh\n  notes:\n    - reset-managed-data CLI 会清理 Managed Resources、Agent Version、Session Event、Interaction Job 与 Workspace，然后创建当前验收所需的股票研究 Agent 和 Environment。\n    - 页面只接受当前 Environment 契约；遇到旧结构显示迁移错误，不做字段级兼容。\n    - deploy.sh 在构建前 down 旧 Compose 栈并删除可惰性重建的 Session 容器；不删除 bind mount 数据，也不重启独立 Quick Tunnel。\nverification:\n  tests:\n    - apps/api/test/api.test.ts\n  assertions:\n    - { id: preserve-platform-config, assertion: Managed Data 重置后 Model Endpoint 与 Runtime Profile 必须保留。 }\n    - { id: remove-runtime-state, assertion: 重置后 Agent、Session、Environment 及其版本、事件和队列数据必须全部删除。 }\n    - { id: no-environment-shim, assertion: 旧 Environment 结构必须被拒绝并提示迁移或重置，不能静默补默认字段。 }\n    - { id: single-production-stack, assertion: 生产部署过程中不得让上一版和下一版 Compose 服务并行常驻。 }\n"
     },
     {
       "dsl": "snowmountain.spec/v1",
