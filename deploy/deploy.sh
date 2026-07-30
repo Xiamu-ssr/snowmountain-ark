@@ -26,12 +26,9 @@ if [ ! -f "$ENV_FILE" ]; then
   exit 1
 fi
 
-if [ -f "$ROOT/data/snowmountain.db" ]; then
-  "$ROOT/backup.sh" >/dev/null
-fi
-
 # Releases are deliberately stop-the-world. Do not run the previous and next
-# stacks together on a small host. Bind-mounted data and backups are retained.
+# stacks together on a small host. Bind-mounted data is left untouched; schema
+# changes must be handled by an explicit one-shot migration.
 compose down --remove-orphans --timeout "$STOP_TIMEOUT"
 remove_runtime_containers
 compose build

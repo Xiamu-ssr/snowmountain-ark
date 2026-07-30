@@ -12,11 +12,12 @@ The production layout deliberately separates the credential-bearing API from the
 
 1. Copy `.env.production.example` to `.env.production` and generate all secret values.
 2. Ensure `ARK_HOST_DATA_DIR` is the absolute host path to `deploy/data`.
-3. Run `./deploy.sh` from this directory. It backs up SQLite, completely stops
-   and removes the previous Compose stack and Session runtime containers, then
-   builds and starts exactly one new stack. Bind-mounted data and backups are
-   retained. This intentionally trades a short outage for predictable memory
-   use on a small host; do not deploy with a second `docker compose up` command.
+3. Run `./deploy.sh` from this directory. It leaves SQLite data untouched,
+   completely stops and removes the previous Compose stack and Session runtime
+   containers, then builds and starts exactly one new stack. This intentionally
+   trades a short outage for predictable memory use on a small host; do not
+   deploy with a second `docker compose up` command. Schema changes require an
+   explicit one-shot migration before the new API starts.
 4. Make the existing catch-all Nginx server also listen on loopback port `8088`,
    then install `nginx-snowmountain-ark-acme.conf`. This preserves the server's
    existing direct-IP routes while giving the exact IP vhost ownership of ACME.
@@ -85,34 +86,17 @@ MARKET_PUBLIC_URL=https://xiamu-ssr.github.io/snowmountain-market/
 An unreachable Market is an integration failure, not an indication that the
 Git-first repository or its deployment does not exist.
 
-## Backup
-
-`backup.sh` uses SQLite's online backup command and retains 14 days by default. Schedule it from the host; never copy only the main database file while WAL writes are active.
-
-Example root crontab:
-
-```cron
-17 2 * * * /opt/snowmountain-ark/deploy/backup.sh >>/var/log/snowmountain-ark-backup.log 2>&1
-31 3 * * * /opt/snowmountain-ark/deploy/renew-certificate.sh >>/var/log/snowmountain-ark-certbot.log 2>&1
-```
-
-Restore by stopping the Compose stack, copying one backup to
-`deploy/data/snowmountain.db`, removing stale `-wal`/`-shm` siblings, and
-starting the stack. The queue retains jobs that were still queued; jobs that
-had begun execution are marked failed after restart and require an explicit
-retry so tool side effects are never silently replayed.
-
 ## Breaking data upgrades
 
 Ark does not keep old resource shapes alive with runtime compatibility code.
-For a breaking schema change, take an online backup and either run the release's
-one-shot migration or explicitly reset Managed Data before starting the new API.
+Ordinary releases do not copy or rewrite SQLite. For a breaking schema change,
+either run the release's one-shot migration or explicitly reset Managed Data
+before starting the new API.
 The reset keeps users, audit records, model Endpoints and Runtime Profiles, but
 deletes Agents, Sessions, Environments, Memory, Vault/Credentials, API Keys,
 Agent versions, Session events, queued jobs and Session workspaces.
 
 ```sh
-./backup.sh
 docker compose --env-file .env.production -f docker-compose.prod.yml stop web opencode api
 docker compose --env-file .env.production -f docker-compose.prod.yml run --rm --no-deps api \
   node apps/api/dist/reset-managed-data.js --confirm=RESET

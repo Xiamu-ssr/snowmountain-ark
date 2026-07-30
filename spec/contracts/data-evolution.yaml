@@ -7,7 +7,7 @@ metadata:
   owners: [control-plane]
   tags: [data, migration, reset, deployment]
 intent:
-  summary: Ark 不在运行时代码中长期保留旧数据结构兼容分支；升级必须在部署边界完成显式迁移，或在备份后删除并重建 Managed Data。
+  summary: Ark 不在运行时代码中长期保留旧数据结构兼容分支；普通部署不动数据，结构变化在部署边界完成显式迁移或删除并重建 Managed Data。
   outcomes:
     - 每次破坏性数据结构变更都选择一次性迁移或显式重置，完成后应用只读取当前结构。
     - 每次生产发布先完整停止旧 Compose 服务和 Session 运行容器，再启动唯一一套新服务，避免小内存主机同时运行新旧实例。
@@ -15,21 +15,21 @@ intent:
     - Agent、Session、Environment、Memory、Vault、Credential、API Key 及事件/队列/版本数据可作为一个一致性单元删除。
   nonGoals:
     - 在前端用默认值、字段别名或双写长期兼容旧资源。
-    - 没有备份和显式确认就自动清空生产数据。
+    - 没有显式确认就自动清空生产数据。
 knowledge: []
 specRefs: [session.lifecycle, environment.execution, memory.lifecycle]
 contract:
   entity: control-plane-managed-data
   sourceOfTruth: sqlite-resource-and-event-store
   writes:
-    - { actor: deployment-operator, action: migrate_or_reset_before_startup, condition: backup_exists_and_target_schema_is_declared }
+    - { actor: deployment-operator, action: leave_data_untouched_or_migrate_before_startup, condition: target_schema_is_declared }
     - { actor: maintenance-cli, action: reset_managed_data, condition: explicit_confirm_flag }
   reads:
     - { actor: ark-runtime, action: read_current_schema_only, condition: deployment_migration_or_reset_completed }
   extraction:
     mode: disabled
     policy: 不从旧字段推断或补齐当前资源；需要保留的数据必须由一次性迁移脚本明确转换。
-  retention: 平台配置、用户与审计默认保留；Managed Data 按部署决策整体迁移或删除，删除前必须备份数据库。
+  retention: 普通部署保持数据库原样；结构变化时按部署决策迁移，或经显式确认删除并重建 Managed Data。
 implementation:
   code:
     - apps/api/src/db.ts
@@ -39,7 +39,7 @@ implementation:
   notes:
     - reset-managed-data CLI 会清理 Managed Resources、Agent Version、Session Event、Interaction Job 与 Workspace，然后创建当前验收所需的股票研究 Agent 和 Environment。
     - 页面只接受当前 Environment 契约；遇到旧结构显示迁移错误，不做字段级兼容。
-    - deploy.sh 在构建前 down 旧 Compose 栈并删除可惰性重建的 Session 容器；不删除 bind mount 数据，也不重启独立 Quick Tunnel。
+    - deploy.sh 不备份、不改写数据库；在构建前 down 旧 Compose 栈并删除可惰性重建的 Session 容器，也不重启独立 Quick Tunnel。
 verification:
   tests:
     - apps/api/test/api.test.ts
