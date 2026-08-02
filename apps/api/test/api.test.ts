@@ -156,17 +156,38 @@ test("auto-allows approval-mode tools during the debugging phase", async () => {
   }
 });
 
-test("exposes the middleware API only with a one-time API key", async () => {
+test("exposes the product Session Events API only with a one-time API key", async () => {
   const root = await mkdtemp(join(tmpdir(), "snowmountain-api-"));
   const app = await buildApp({ databasePath: join(root, "test.db"), dataDir: root, seed: true });
   try {
-    const denied = await app.inject({ method: "POST", url: "/api/v1/sessions/sesn-snowmountain-demo/interactions", payload: { content: "hello" } });
+    const denied = await app.inject({ method: "POST", url: "/api/v1/sessions/sesn-snowmountain-demo/events", payload: { events: [{ type: "user.message", content: [{ type: "text", text: "hello" }] }] } });
     assert.equal(denied.statusCode, 401);
     const key = (await app.inject({ method: "POST", url: "/v1/api-keys", payload: { name: "test-key" } })).json<{ secret: string; keyHash: string }>();
     assert.match(key.secret, /^smak_/);
     assert.equal(key.keyHash, "••••••••");
-    const accepted = await app.inject({ method: "POST", url: "/api/v1/sessions/sesn-snowmountain-demo/interactions", headers: { authorization: `Bearer ${key.secret}` }, payload: { content: "hello", wait: true } });
+    const created = await app.inject({
+      method: "POST", url: "/api/v1/sessions",
+      headers: { authorization: `Bearer ${key.secret}` },
+      payload: { name: "product conversation", agentId: "agent-snowmountain-guide", environmentId: "env-default" }
+    });
+    assert.equal(created.statusCode, 201, created.body);
+    const sessionId = created.json().id as string;
+    const accepted = await app.inject({
+      method: "POST", url: `/api/v1/sessions/${sessionId}/events`,
+      headers: { authorization: `Bearer ${key.secret}` },
+      payload: { events: [{ id: "evt-product-1", type: "user.message", content: [{ type: "text", text: "hello" }] }], response_mode: "sync" }
+    });
     assert.equal(accepted.statusCode, 200, accepted.body);
+    assert.equal(accepted.json().object, "session.event.result");
+    assert.equal(accepted.json().accepted_event_ids[0], "evt-product-1");
+    assert.ok(accepted.json().events.some((event: { type: string }) => event.type === "assistant.message"));
+    const events = await app.inject({
+      method: "GET", url: `/api/v1/sessions/${sessionId}/events?after=0`,
+      headers: { authorization: `Bearer ${key.secret}` }
+    });
+    assert.equal(events.statusCode, 200, events.body);
+    assert.equal(events.json().object, "list");
+    assert.ok(events.json().data.some((event: { type: string }) => event.type === "user.message"));
   } finally {
     await app.close();
     await rm(root, { recursive: true, force: true });

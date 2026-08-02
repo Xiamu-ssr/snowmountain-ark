@@ -13,6 +13,7 @@ intent:
     - OpenAI-compatible Endpoint 通过同一 Policy 与事件面执行有上限的 Tool 循环。
     - 模型目录声明各模型可用的 reasoning_effort 枚举与默认值，Agent 版本只保存已校验值。
     - 用户显式要求执行 Tool/MCP 时，Runtime 不接受只承诺稍后执行的文本响应。
+    - Tool、MCP 或 Subagent 的可恢复失败形成结构化结果并返回模型继续推理，而不是把 Session 直接置为 failed。
     - OpenCode Headless Server/SDK 可作为独立 Runtime Profile 灰度，不引入 DMG/TUI 产品界面。
     - Agent 保存 Latest 与当前版本；Session 只保存 Agent 引用。
   nonGoals:
@@ -47,6 +48,7 @@ contract:
     - { id: model-reasoning-adapter, label: ZenMux 模型级 reasoning_effort 能力目录、校验与请求透传, status: verified, evidence: apps/api/test/model-catalog.test.ts }
     - { id: tool-obligation-guard, label: 显式 Tool/MCP 任务若只返回说明文本则强制一次 required Tool 重试, status: verified, evidence: apps/api/test/harness.test.ts }
     - { id: preserved-reasoning, label: Tool 循环保留 Provider 返回的 reasoning 字段并记录 thinking 事件, status: verified, evidence: apps/api/test/harness.test.ts }
+    - { id: recoverable-tool-results, label: Policy 与执行异常以结构化 Tool Result 回注模型并继续 Loop, status: verified, evidence: apps/api/test/harness.test.ts }
     - { id: opencode-context-compaction, label: OpenCode compact 事件映射与持久外部 Session, status: verified, evidence: apps/api/test/opencode-runtime.test.ts }
     - { id: opencode-tool-bridge, label: OpenCode Tool 经方舟 Policy/Vault/Sandbox 桥接, status: planned }
   limitations:
@@ -80,3 +82,4 @@ verification:
     - { id: base-agent-is-runtime, assertion: Base Agent 选择 Runtime Profile，不得与 LLM 模型或业务子 Agent 混为一谈。 }
     - { id: platform-owns-durability, assertion: 外部 Runtime 只能保存可重建投影；Session、事件、Workspace 与 Credential 的最终所有权始终属于 Ark。 }
     - { id: explicit-tool-means-tool, assertion: 用户显式要求测试或执行 Tool/MCP 时，最终证据流必须包含真实 Tool/MCP 调用或明确错误。 }
+    - { id: tool-error-is-observation, assertion: 单次 Tool/MCP/Subagent 错误是模型可观察结果；只有 Runtime 无法继续时 Session 才进入 failed。 }

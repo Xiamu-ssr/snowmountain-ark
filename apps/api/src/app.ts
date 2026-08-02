@@ -24,6 +24,8 @@ import type {
   ResourceKind,
   RuntimeProfile,
   Session,
+  SessionApiEvent,
+  SessionEvent,
   SpecBundle,
   UserAccount,
   Vault
@@ -115,6 +117,71 @@ const environmentVariableInput = z.object({
 const defaultRuntimeProfileId = "Snowmountain-Managed-Agents-Preview-20260715";
 const openCodeRuntimeProfileId = "OpenCode-Headless-Preview-20260729";
 const defaultResourceConfig = { cpu: 1, memoryMiB: 512, maxRuntimeSeconds: 3600, networkMode: "full" as const };
+const sessionCreateInput = baseInput.extend({
+  agentId: z.string(), environmentId: z.string(), memoryStoreIds: z.array(z.string()).max(20).optional(),
+  resourceConfig: z.object({
+    cpu: z.number().min(0.25).max(16),
+    memoryMiB: z.number().int().min(128).max(65_536),
+    maxRuntimeSeconds: z.number().int().min(60).max(86_400),
+    networkMode: z.enum(["deny", "full"])
+  }).optional()
+});
+const sessionApiEventsInput = z.object({
+  events: z.array(z.object({
+    id: z.string().min(1).max(200).optional(),
+    type: z.literal("user.message"),
+    content: z.array(z.object({ type: z.literal("text"), text: z.string().min(1).max(200_000) })).min(1).max(20)
+  })).min(1).max(20),
+  response_mode: z.enum(["async", "sync"]).optional().default("async")
+});
+
+function sessionApiEvent(event: SessionEvent): SessionApiEvent {
+  const payload = event.payload as Record<string, unknown>;
+  const base = { id: event.id, session_id: event.sessionId, sequence: event.sequence, created_at: event.createdAt };
+  const content = [{ type: "text" as const, text: String(payload.content ?? "") }];
+  switch (event.type) {
+    case "user": return { ...base, type: "user.message", content };
+    case "assistant": return { ...base, type: "assistant.message", content };
+    case "thinking": return { ...base, type: "assistant.thinking", content };
+    case "tool_use": return { ...base, type: "tool.call", data: payload };
+    case "tool_result": return { ...base, type: "tool.result", data: payload };
+    case "mcp_use": return { ...base, type: "mcp.call", data: payload };
+    case "mcp_result": return { ...base, type: "mcp.result", data: payload };
+    case "subagent_use": return { ...base, type: "subagent.call", data: payload };
+    case "subagent_result": return { ...base, type: "subagent.result", data: payload };
+    case "status": return { ...base, type: "session.status", data: payload };
+    case "error": return { ...base, type: "runtime.error", data: payload };
+    case "policy": return { ...base, type: "runtime.policy", data: payload };
+    case "model_request_start": return { ...base, type: "runtime.model.request.started", data: payload };
+    case "model_request_end": return { ...base, type: "runtime.model.request.completed", data: payload };
+    case "compaction": return { ...base, type: "runtime.compaction", data: payload };
+    case "approval_request": return { ...base, type: "runtime.approval.requested", data: payload };
+    case "approval_result": return { ...base, type: "runtime.approval.resolved", data: payload };
+  }
+}
+
+function sessionApiResource(session: Session): Record<string, unknown> {
+  return {
+    id: session.id,
+    object: "session",
+    name: session.name,
+    description: session.description,
+    agent_id: session.agentId,
+    environment_id: session.environmentId,
+    memory_store_ids: session.memoryStoreIds,
+    status: session.status,
+    usage: {
+      input_tokens: session.inputTokens,
+      output_tokens: session.outputTokens,
+      cache_read_tokens: session.cacheReadTokens ?? 0,
+      cache_write_tokens: session.cacheWriteTokens ?? 0
+    },
+    resource_config: session.resourceConfig,
+    created_at: session.createdAt,
+    updated_at: session.updatedAt,
+    ...(session.lastError ? { last_error: session.lastError } : {})
+  };
+}
 
 function sanitize(resource: ManagedResource): ManagedResource {
   if (resource.kind === "session") {
@@ -380,6 +447,24 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
       tenantId: principal.role === "admin" ? input.tenantId ?? "default" : principal.tenantId,
       ownerId: principal.username
     });
+  };
+  const createSessionFor = async (request: FastifyRequest, input: z.infer<typeof sessionCreateInput>): Promise<Session | { error: string; ids?: string[] }> => {
+    const agent = visible<Agent>(request, input.agentId);
+    const environment = visible<Environment>(request, input.environmentId);
+    if (!agent || !environment) return { error: "missing_agent_or_environment" };
+    const missingMemories = (input.memoryStoreIds ?? []).filter((id) => !visible<MemoryStore>(request, id));
+    if (missingMemories.length) return { error: "memory_store_not_found", ids: missingMemories };
+    const session = createFor<Session>(request, "session", {
+      kind: "session", name: input.name, description: input.description,
+      agentId: input.agentId, environmentId: input.environmentId,
+      environmentSnapshot: environment,
+      memoryStoreIds: input.memoryStoreIds ?? [], status: "idle", inputTokens: 0, outputTokens: 0,
+      cacheReadTokens: 0, cacheWriteTokens: 0,
+      workspacePath: "/workspace", resourceConfig: input.resourceConfig ?? defaultResourceConfig
+    });
+    await sandbox.provision(session, session.environmentSnapshot, environmentSecretValues(store, session.environmentSnapshot));
+    store.appendEvent(session.id, "status", { status: "idle", content: "Session initialized" });
+    return session;
   };
   const requireAdmin = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     if (principalFor(request).role !== "admin") await reply.code(403).send({ error: "admin_required" });
@@ -973,33 +1058,10 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
   });
 
   app.post("/v1/sessions", async (request, reply) => {
-    const parsed = baseInput.extend({
-      agentId: z.string(), environmentId: z.string(), memoryStoreIds: z.array(z.string()).max(20).optional(),
-      resourceConfig: z.object({
-        cpu: z.number().min(0.25).max(16),
-        memoryMiB: z.number().int().min(128).max(65_536),
-        maxRuntimeSeconds: z.number().int().min(60).max(86_400),
-        networkMode: z.enum(["deny", "full"])
-      }).optional()
-    }).safeParse(request.body);
+    const parsed = sessionCreateInput.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
-    const agent = visible<Agent>(request, parsed.data.agentId);
-    const environment = visible<Environment>(request, parsed.data.environmentId);
-    if (!agent || !environment) {
-      return reply.code(400).send({ error: "missing_agent_or_environment" });
-    }
-    const missingMemories = (parsed.data.memoryStoreIds ?? []).filter((id) => !visible<MemoryStore>(request, id));
-    if (missingMemories.length) return reply.code(400).send({ error: "memory_store_not_found", ids: missingMemories });
-    const session = createFor<Session>(request, "session", {
-      kind: "session", name: parsed.data.name, description: parsed.data.description,
-      agentId: parsed.data.agentId, environmentId: parsed.data.environmentId,
-      environmentSnapshot: environment,
-      memoryStoreIds: parsed.data.memoryStoreIds ?? [], status: "idle", inputTokens: 0, outputTokens: 0,
-      cacheReadTokens: 0, cacheWriteTokens: 0,
-      workspacePath: "/workspace", resourceConfig: parsed.data.resourceConfig ?? defaultResourceConfig
-    });
-    await sandbox.provision(session, session.environmentSnapshot, environmentSecretValues(store, session.environmentSnapshot));
-    store.appendEvent(session.id, "status", { status: "idle", content: "Session initialized" });
+    const session = await createSessionFor(request, parsed.data);
+    if ("error" in session) return reply.code(400).send(session);
     return reply.code(201).send(session);
   });
 
@@ -1092,23 +1154,93 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
     return queue.stop(request.params.id) ? { stopped: true } : reply.code(409).send({ error: "session_not_running" });
   });
 
-  app.post<{ Params: { id: string } }>("/api/v1/sessions/:id/interactions", { preHandler: requireApiKey }, async (request, reply) => {
-    const parsed = z.object({ content: z.string().min(1), wait: z.boolean().optional() }).safeParse(request.body);
-    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+  app.post("/api/v1/sessions", { preHandler: requireApiKey }, async (request, reply) => {
+    const parsed = sessionCreateInput.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: "invalid_session", details: parsed.error.flatten() });
+    const session = await createSessionFor(request, parsed.data);
+    if ("error" in session) return reply.code(400).send(session);
+    return reply.code(201).send(sessionApiResource(session));
+  });
+
+  app.get<{ Params: { id: string } }>("/api/v1/sessions/:id", { preHandler: requireApiKey }, async (request, reply) => {
+    const session = visible<Session>(request, request.params.id);
+    return session ? sessionApiResource(session) : reply.code(404).send({ error: "not_found" });
+  });
+
+  app.post<{ Params: { id: string } }>("/api/v1/sessions/:id/events", { preHandler: requireApiKey }, async (request, reply) => {
+    const parsed = sessionApiEventsInput.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: "invalid_events", details: parsed.error.flatten() });
     const session = visible<Session>(request, request.params.id);
     if (!session) return reply.code(404).send({ error: "not_found" });
     if (["queued", "running", "waiting_approval"].includes(session.status)) return reply.code(409).send({ error: "session_running" });
-    const job = queue.enqueue(session.id, parsed.data.content);
-    if (parsed.data.wait) {
+    const after = store.events(session.id, 0, 100_000).at(-1)?.sequence ?? 0;
+    const content = parsed.data.events
+      .map((event) => event.content.map((part) => part.text).join("\n"))
+      .join("\n\n");
+    const job = queue.enqueue(session.id, content);
+    const acceptedEventIds = parsed.data.events.map((event) => event.id).filter((id): id is string => Boolean(id));
+    if (parsed.data.response_mode === "sync") {
       await queue.wait(job.id);
-      return { accepted: true, jobId: job.id, status: store.get<Session>(session.id)?.status };
+      const events = store.events(session.id, after, 100_000).map(sessionApiEvent);
+      return {
+        object: "session.event.result",
+        session_id: session.id,
+        job_id: job.id,
+        status: store.get<Session>(session.id)?.status,
+        accepted_event_ids: acceptedEventIds,
+        events,
+        next_cursor: events.at(-1)?.sequence ?? after
+      };
     }
-    return reply.code(202).send({ accepted: true, sessionId: session.id, jobId: job.id });
+    return reply.code(202).send({
+      object: "session.event.accepted",
+      session_id: session.id,
+      job_id: job.id,
+      status: "queued",
+      accepted_event_ids: acceptedEventIds,
+      event_cursor: after
+    });
   });
 
   app.get<{ Params: { id: string }; Querystring: { after?: string } }>("/api/v1/sessions/:id/events", { preHandler: requireApiKey }, async (request, reply) => {
     if (!visible<Session>(request, request.params.id)) return reply.code(404).send({ error: "not_found" });
-    return { items: store.events(request.params.id, Number(request.query.after ?? 0)) };
+    const after = Number(request.query.after ?? 0);
+    const data = store.events(request.params.id, after, 100_000).map(sessionApiEvent);
+    return { object: "list", data, next_cursor: data.at(-1)?.sequence ?? after };
+  });
+
+  app.get<{ Params: { id: string }; Querystring: { after?: string } }>("/api/v1/sessions/:id/events/stream", { preHandler: requireApiKey }, async (request, reply) => {
+    if (!visible<Session>(request, request.params.id)) return reply.code(404).send({ error: "not_found" });
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache, no-transform",
+      connection: "keep-alive",
+      "x-accel-buffering": "no"
+    });
+    let after = Number(request.query.after ?? 0);
+    const emit = () => {
+      for (const event of store.events(request.params.id, after)) {
+        after = event.sequence;
+        const external = sessionApiEvent(event);
+        reply.raw.write(`id: ${external.sequence}\nevent: ${external.type}\ndata: ${JSON.stringify(external)}\n\n`);
+      }
+    };
+    emit();
+    const timer = setInterval(emit, 500);
+    const heartbeat = setInterval(() => reply.raw.write(": heartbeat\n\n"), 15_000);
+    request.raw.on("close", () => { clearInterval(timer); clearInterval(heartbeat); });
+  });
+
+  app.get<{ Params: { id: string } }>("/api/v1/interaction-jobs/:id", { preHandler: requireApiKey }, async (request, reply) => {
+    const job = store.getInteractionJob(request.params.id);
+    if (!job || !visible<Session>(request, job.sessionId)) return reply.code(404).send({ error: "not_found" });
+    return { object: "interaction_job", job };
+  });
+
+  app.post<{ Params: { id: string } }>("/api/v1/sessions/:id/stop", { preHandler: requireApiKey }, async (request, reply) => {
+    if (!visible<Session>(request, request.params.id)) return reply.code(404).send({ error: "not_found" });
+    return queue.stop(request.params.id) ? { stopped: true } : reply.code(409).send({ error: "session_not_running" });
   });
 
   app.get<{ Querystring: { agentId?: string } }>("/v1/monitoring/summary", async (request): Promise<MonitoringSummary> => {

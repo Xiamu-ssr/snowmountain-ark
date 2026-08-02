@@ -10,6 +10,20 @@ import { searchWeb } from "./web-search.js";
 const execFileAsync = promisify(execFile);
 const validSessionId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/;
 
+function processErrorText(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const detail = error as Error & { stderr?: string; stdout?: string; code?: string | number };
+  return [detail.message, detail.stderr, detail.stdout, detail.code].filter(Boolean).join("\n");
+}
+
+function isMissingContainerError(error: unknown): boolean {
+  return /No such (?:object|container)|is not running/i.test(processErrorText(error));
+}
+
+function isContainerNameConflict(error: unknown): boolean {
+  return /Conflict.*container name|name .* is already in use/i.test(processErrorText(error));
+}
+
 function assertSessionId(sessionId: string): void {
   if (!validSessionId.test(sessionId)) throw new Error("Invalid session ID");
 }
@@ -64,6 +78,8 @@ export interface SandboxOptions {
 
 export class Sandbox {
   private readonly imageBuilds = new Map<string, Promise<string>>();
+  private readonly sessionContainerBuilds = new Map<string, Promise<void>>();
+  private readonly readySessionContainers = new Set<string>();
 
   constructor(private readonly options: SandboxOptions) {}
 
@@ -131,34 +147,69 @@ export class Sandbox {
 
   private async ensureSessionContainer(session: Session, environment: Environment, image: string): Promise<void> {
     const name = this.containerName(session.id);
+    if (this.readySessionContainers.has(name)) return;
+    const existingBuild = this.sessionContainerBuilds.get(name);
+    if (existingBuild) return existingBuild;
+    const build = this.ensureSessionContainerUnlocked(session, environment, image, name)
+      .finally(() => this.sessionContainerBuilds.delete(name));
+    this.sessionContainerBuilds.set(name, build);
+    return build;
+  }
+
+  private async containerState(name: string): Promise<"running" | "stopped" | "missing"> {
     try {
-      const { stdout } = await execFileAsync("docker", ["inspect", "-f", "{{.State.Running}}", name], { timeout: 15_000, maxBuffer: 100_000 });
-      if (stdout.trim() === "true") return;
-      await execFileAsync("docker", ["rm", "-f", name], { timeout: 30_000, maxBuffer: 100_000 });
-    } catch {
-      // Container does not exist.
+      const { stdout } = await execFileAsync("docker", ["inspect", "-f", "{{.State.Running}}", name], { timeout: 60_000, maxBuffer: 100_000 });
+      return stdout.trim() === "true" ? "running" : "stopped";
+    } catch (error) {
+      if (isMissingContainerError(error)) return "missing";
+      throw error;
     }
+  }
+
+  private async ensureSessionContainerUnlocked(session: Session, environment: Environment, image: string, name: string): Promise<void> {
+    const state = await this.containerState(name);
+    if (state === "running") {
+      this.readySessionContainers.add(name);
+      return;
+    }
+    if (state === "stopped") await execFileAsync("docker", ["rm", "-f", name], { timeout: 60_000, maxBuffer: 100_000 });
     const workspace = await this.ensureWorkspace(session.id);
     const mountWorkspace = this.options.hostDataDir ? resolve(this.options.hostDataDir, "workspaces", session.id) : workspace;
     const resource = session.resourceConfig;
     const networkArgs = resource.networkMode === "deny" ? ["--network", "none"] : [];
     const environmentArgs = environment.variables.flatMap((variable) => ["-e", `${variable.key}=${variable.value}`]);
     const mountMode = environment.filesystemMode === "read-only" ? "ro" : "rw";
+    let created = false;
+    const start = () => execFileAsync("docker", [
+      "run", "-d", "--name", name, ...networkArgs, "--read-only",
+      "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
+      "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+      "--pids-limit", "128", "--memory", `${resource.memoryMiB}m`, "--cpus", String(resource.cpu),
+      ...environmentArgs,
+      "-v", `${mountWorkspace}:/workspace:${mountMode}`, "-w", "/workspace",
+      image, "sh", "-lc", "while :; do sleep 3600; done"
+    ], { timeout: 90_000, maxBuffer: 500_000 });
     try {
-      await execFileAsync("docker", [
-        "run", "-d", "--name", name, ...networkArgs, "--read-only",
-        "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
-        "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-        "--pids-limit", "128", "--memory", `${resource.memoryMiB}m`, "--cpus", String(resource.cpu),
-        ...environmentArgs,
-        "-v", `${mountWorkspace}:/workspace:${mountMode}`, "-w", "/workspace",
-        image, "sh", "-lc", "while :; do sleep 3600; done"
-      ], { timeout: 60_000, maxBuffer: 500_000 });
+      try {
+        await start();
+        created = true;
+      } catch (error) {
+        if (!isContainerNameConflict(error)) throw error;
+        const conflictState = await this.containerState(name);
+        if (conflictState === "running") {
+          this.readySessionContainers.add(name);
+          return;
+        }
+        if (conflictState === "stopped") await execFileAsync("docker", ["rm", "-f", name], { timeout: 60_000, maxBuffer: 100_000 });
+        await start();
+        created = true;
+      }
       if (environment.initializationScript.trim()) {
         await execFileAsync("docker", ["exec", name, "sh", "-lc", environment.initializationScript], { timeout: Math.min(resource.maxRuntimeSeconds, 3600) * 1000, maxBuffer: 2_000_000 });
       }
+      this.readySessionContainers.add(name);
     } catch (error) {
-      await execFileAsync("docker", ["rm", "-f", name], { timeout: 30_000, maxBuffer: 100_000 }).catch(() => undefined);
+      if (created) await execFileAsync("docker", ["rm", "-f", name], { timeout: 60_000, maxBuffer: 100_000 }).catch(() => undefined);
       throw error;
     }
   }
@@ -183,7 +234,8 @@ export class Sandbox {
 
   async execute(call: ToolCall, session: Session, environment: Environment, secretEnvironment: Record<string, string> = {}): Promise<unknown> {
     if (this.options.driver === "remote") return this.remote("/v1/execute", "POST", { call, session, environment, secretEnvironment });
-    await this.provision(session, environment, secretEnvironment);
+    await this.ensureWorkspace(session.id);
+    if (["bash", "glob", "grep"].includes(call.name)) await this.provision(session, environment, secretEnvironment);
     switch (call.name) {
       case "bash":
         return this.runCommand(session, environment, String(call.input.command ?? ""), secretEnvironment);
@@ -235,10 +287,21 @@ export class Sandbox {
     const resource = session.resourceConfig;
     if (this.options.driver === "docker") {
       const secretArgs = Object.entries(secretEnvironment).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
-      const { stdout, stderr } = await execFileAsync("docker", ["exec", ...secretArgs, this.containerName(session.id), "sh", "-lc", command], {
-        timeout: Math.min(Math.max(resource.maxRuntimeSeconds, 1), 3600) * 1000,
-        maxBuffer: 2_000_000
-      });
+      const name = this.containerName(session.id);
+      const execute = () => execFileAsync("docker", ["exec", ...secretArgs, name, "sh", "-lc", command], {
+          timeout: Math.min(Math.max(resource.maxRuntimeSeconds, 1), 3600) * 1000,
+          maxBuffer: 2_000_000
+        });
+      let output: Awaited<ReturnType<typeof execute>>;
+      try {
+        output = await execute();
+      } catch (error) {
+        if (!isMissingContainerError(error)) throw error;
+        this.readySessionContainers.delete(name);
+        await this.provision(session, environment, secretEnvironment);
+        output = await execute();
+      }
+      const { stdout, stderr } = output;
       return { stdout, stderr, exit_code: 0, driver: "docker-session" };
     }
     const workspace = await this.ensureWorkspace(session.id);
@@ -272,6 +335,7 @@ export class Sandbox {
       return;
     }
     if (this.options.driver === "docker") {
+      this.readySessionContainers.delete(this.containerName(sessionId));
       await execFileAsync("docker", ["rm", "-f", this.containerName(sessionId)], { timeout: 30_000, maxBuffer: 100_000 }).catch(() => undefined);
     }
     await rm(resolve(this.options.dataDir, "workspaces", sessionId), { recursive: true, force: true });

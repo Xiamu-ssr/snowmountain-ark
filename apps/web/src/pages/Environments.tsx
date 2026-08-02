@@ -65,7 +65,7 @@ export function EnvironmentsPage() {
   return <div className="page">
     <PageHeader title="Environments" description="Session Sandbox 的可复现执行模板：环境变量、依赖层和一次性初始化脚本。" action={<button className="button primary" onClick={() => setOpen(true)}><Plus size={16} />创建 Environment</button>} />
     {error && <ErrorBanner error={error} />}
-    <div className="execution-boundary"><Shield size={19} /><div><strong>Environment 只作用于内置执行 Tool</strong><p>bash / read / write / edit / glob / grep 使用 Session Sandbox；MCP 由控制面代理调用，不进入这个环境。</p></div></div>
+    <div className="execution-boundary"><Shield size={19} /><div><strong>Environment 只作用于内置执行 Tool</strong><p>bash / glob / grep 进入 Session 命令容器；read / write / edit 由 Worker 在路径受限的持久 /workspace 上执行；MCP 由控制面代理调用。</p></div></div>
     <section className="panel"><Toolbar search={search} onSearch={setSearch} />{filtered.length ? <div className="table-wrap"><table><thead><tr><th>名称 / ID</th><th>环境变量</th><th>依赖包</th><th>初始化脚本</th><th>更新时间</th><th /></tr></thead><tbody>{filtered.map((item) => <tr key={item.id}>
       <td><Link className="resource-link" to={`/environments/${item.id}`}><span className="resource-icon blue"><Box size={16} /></span><span><strong>{item.name}</strong><small>{item.id}</small></span></Link></td>
       <td>{item.variables.length + item.credentialIds.length}</td>

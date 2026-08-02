@@ -34,6 +34,20 @@ test("treats an egress allowlist as a capability grant", () => {
   assert.equal(denied.rule, "network.egress");
 });
 
+test("treats an empty allowlist as unrestricted only for full-network sessions", () => {
+  const unrestricted = { ...environment, networkAllowlist: [] };
+  assert.equal(decidePolicy(call("web_fetch", { url: "https://example.com" }), agent, unrestricted, "full").effect, "allow");
+  const denied = decidePolicy(call("web_fetch", { url: "https://example.com" }), agent, unrestricted, "deny");
+  assert.equal(denied.effect, "deny");
+  assert.equal(denied.rule, "network.disabled");
+});
+
+test("supports wildcard host grants", () => {
+  const wildcard = { ...environment, networkAllowlist: ["*.example.com"] };
+  assert.equal(decidePolicy(call("web_fetch", { url: "https://api.example.com/data" }), agent, wildcard).effect, "allow");
+  assert.equal(decidePolicy(call("web_fetch", { url: "https://example.com/data" }), agent, wildcard).effect, "deny");
+});
+
 test("returns approval instead of silently executing approval tools", () => {
   const approvalAgent = { ...agent, toolPolicies: { ...agent.toolPolicies, bash: "approval" as const } };
   assert.equal(decidePolicy(call("bash", { command: "pwd" }), approvalAgent, environment).effect, "approval");

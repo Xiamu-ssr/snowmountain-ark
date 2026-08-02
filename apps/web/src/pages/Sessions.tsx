@@ -78,7 +78,12 @@ function eventSummary(event: SessionEvent): string {
     const call = payload.call as { name?: string; input?: Record<string, unknown> } | undefined;
     return `${call?.name ?? "tool"}${call?.input ? ` · ${JSON.stringify(call.input)}` : ""}`;
   }
-  if (event.type === "tool_result" || event.type === "mcp_result") return `${String(payload.name ?? payload.bindingId ?? "tool")} 已返回结果`;
+  if (event.type === "tool_result" || event.type === "mcp_result") {
+    const result = payload.result as { ok?: boolean; error?: { message?: string } } | undefined;
+    return result?.ok === false
+      ? `${String(payload.name ?? payload.bindingId ?? "tool")} 失败 · ${String(result.error?.message ?? "未知错误")}`
+      : `${String(payload.name ?? payload.bindingId ?? "tool")} 已返回结果`;
+  }
   if (event.type === "model_request_start") return `${String(payload.model ?? "模型")} 开始推理`;
   if (event.type === "model_request_end") return `${String(payload.model ?? "模型")} · ${payload.inputTokens ?? 0} in / ${payload.outputTokens ?? 0} out · ${Number(payload.durationMs ?? 0).toLocaleString()} ms`;
   if (event.type === "compaction") return `${String(payload.runtime ?? "Runtime")} 已压缩上下文${payload.automatic ? " · 自动" : ""}`;
@@ -231,7 +236,24 @@ export function SessionDetailPage() {
   if (error && !session) return <div className="page"><ErrorBanner error={error} /></div>;
   if (!session || !agent || !environment) return <Loading />;
 
-  const curl = `curl -X POST ${window.location.origin.replace(/:\\d+$/, ":4310")}/api/v1/sessions/${session.id}/interactions \\\n+  -H "Authorization: Bearer $SNOWMOUNTAIN_API_KEY" \\\n+  -H "Content-Type: application/json" \\\n+  -d '{"content":"分析 /workspace 并返回证据","wait":false}'`;
+  const publicApiBase = `${window.location.origin}${String(import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "")}`;
+  const eventEndpoint = `${publicApiBase}/api/v1/sessions/${session.id}/events`;
+  const curl = `curl ${eventEndpoint} \\\n  -H "Content-Type: application/json" \\\n  -H "Authorization: Bearer $SNOWMOUNTAIN_API_KEY" \\\n  -d '{
+    "events": [{
+      "id": "evt-your-product-001",
+      "type": "user.message",
+      "content": [{ "type": "text", "text": "分析贵州茅台并给出证据" }]
+    }],
+    "response_mode": "async"
+  }'`;
+  const acceptedOutput = `{
+  "object": "session.event.accepted",
+  "session_id": "${session.id}",
+  "job_id": "job-...",
+  "status": "queued",
+  "event_cursor": ${events.at(-1)?.sequence ?? 0}
+}`;
+  const stream = `curl -N "${eventEndpoint}/stream?after=${events.at(-1)?.sequence ?? 0}" \\\n  -H "Authorization: Bearer $SNOWMOUNTAIN_API_KEY"`;
 
   return <div className="session-page">
     <header className="session-header"><div className="session-title"><Link to="/sessions">Sessions</Link><ChevronRight size={14} /><div><h1>{session.name}</h1><span>{session.id}</span></div><Status value={session.status} /></div><div className="session-stats"><div><Clock3 size={15} /><span>更新时间<strong>{new Date(session.updatedAt).toLocaleTimeString()}</strong></span></div><div><Bot size={15} /><span>Agent<strong>{agent.name} · 当前 V{agent.activeVersion ?? agent.version}</strong></span></div><div><Box size={15} /><span>Environment<strong>{environment.name}</strong></span></div><div><Code2 size={15} /><span>输入 / 输出<strong>{tokenTotals.input} / {tokenTotals.output}</strong></span></div><button className="button secondary" onClick={() => void openApi()}><KeyRound size={14} />API 接入</button>{busy && <button className="button secondary danger" onClick={() => void stop()}><Square size={13} />停止</button>}<button className="icon-button danger" aria-label="删除 Session" onClick={() => void remove()}><Trash2 size={15} /></button></div></header>
@@ -243,7 +265,13 @@ export function SessionDetailPage() {
       </section>
       <aside className="inspector"><div className="inspector-title"><strong>{selected ? mode === "debug" ? selected.type : previewLabels[selected.type] ?? selected.type.replaceAll("_", " ") : "事件详情"}</strong><span>{selected ? `#${selected.sequence}` : "未选择"}</span></div>{selected ? <><dl><div><dt>开始时间</dt><dd>{new Date(selected.createdAt).toLocaleTimeString()}</dd></div><div><dt>Event ID</dt><dd>{selected.id}</dd></div><div><dt>Sequence</dt><dd>#{selected.sequence}</dd></div><div><dt>Type</dt><dd>{selected.type}</dd></div></dl><div className="event-detail-content"><h3>Content</h3><div className="inspector-markdown"><Suspense fallback={<Loading />}><MarkdownMessage content={eventDetailMarkdown(selected, mode)} /></Suspense></div></div></> : <div className="inspector-empty"><Activity size={24} /><strong>选择一个事件</strong><p>右侧会按 Markdown 渲染完整事件内容。</p></div>}</aside>
     </div>
-    <Modal title="快捷 API 接入" open={apiOpen} onClose={() => setApiOpen(false)} footer={<button className="button primary" onClick={() => setApiOpen(false)}>完成</button>}><div className="api-steps"><section><span>STEP 1</span><h3>获取 API Key</h3><p>{apiKeys.length ? `已有 ${apiKeys.length} 个 API Key，可在系统设置中管理。` : "尚无 API Key，请先前往系统设置创建。"}</p>{apiKeys.map((key) => <div className="api-key-row" key={key.id}><KeyRound size={15} /><strong>{key.name}</strong><code>{key.keyPrefix}…</code></div>)}</section><section><span>STEP 2</span><h3>复制示例代码</h3><pre>{curl}</pre><button className="button secondary" onClick={() => void navigator.clipboard.writeText(curl)}>复制 cURL</button></section></div></Modal>
+    <Modal title="快捷 API 接入" open={apiOpen} onClose={() => setApiOpen(false)} className="api-access-modal" footer={<button className="button primary" onClick={() => setApiOpen(false)}>我已完成调用</button>}>
+      <div className="api-steps">
+        <section><span>STEP 1</span><h3>获取 API Key</h3><p>API Key 只给产品服务端使用，不应放进浏览器或客户端。{apiKeys.length ? ` 当前租户已有 ${apiKeys.length} 个 Key。` : " 当前尚无 Key，请先到平台管理创建。"}</p>{apiKeys.map((key) => <div className="api-key-row" key={key.id}><KeyRound size={15} /><strong>{key.name}</strong><code>{key.keyPrefix}…</code></div>)}</section>
+        <section><span>STEP 2</span><h3>向 Session 发送 User Event</h3><p>产品的一次用户输入对应一个 <code>user.message</code>。默认异步受理；改为 <code>response_mode: sync</code> 可在同一 HTTP 响应中拿到本轮事件。</p><div className="api-code-head"><strong>请求</strong><button className="button secondary" onClick={() => void navigator.clipboard.writeText(curl)}>复制</button></div><pre>{curl}</pre><div className="api-code-head"><strong>异步受理输出</strong></div><pre>{acceptedOutput}</pre></section>
+        <section><span>STEP 3</span><h3>消费 Agent 输出事件</h3><p>产品后端通过 SSE 持续接收 <code>assistant.message</code>、<code>tool.call</code>、<code>tool.result</code> 和 <code>session.status</code>；断线后用最后的 sequence 作为 <code>after</code> 恢复。</p><div className="api-code-head"><strong>SSE 示例</strong><button className="button secondary" onClick={() => void navigator.clipboard.writeText(stream)}>复制</button></div><pre>{stream}</pre></section>
+      </div>
+    </Modal>
   </div>;
 }
 

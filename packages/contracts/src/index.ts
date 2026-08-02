@@ -270,6 +270,47 @@ export interface SessionEvent<T = unknown> {
   createdAt: string;
 }
 
+/** Stable product-facing Session data-plane contract. */
+export interface SessionApiTextPart {
+  type: "text";
+  text: string;
+}
+
+export interface SessionApiInputEvent {
+  id?: string;
+  type: "user.message";
+  content: SessionApiTextPart[];
+}
+
+export type SessionApiEventType =
+  | "user.message"
+  | "assistant.message"
+  | "assistant.thinking"
+  | "tool.call"
+  | "tool.result"
+  | "mcp.call"
+  | "mcp.result"
+  | "subagent.call"
+  | "subagent.result"
+  | "session.status"
+  | "runtime.error"
+  | "runtime.policy"
+  | "runtime.model.request.started"
+  | "runtime.model.request.completed"
+  | "runtime.compaction"
+  | "runtime.approval.requested"
+  | "runtime.approval.resolved";
+
+export interface SessionApiEvent {
+  id: string;
+  session_id: string;
+  sequence: number;
+  type: SessionApiEventType;
+  content?: SessionApiTextPart[];
+  data?: unknown;
+  created_at: string;
+}
+
 export type InteractionJobStatus = "queued" | "running" | "completed" | "failed";
 
 export interface InteractionJob {

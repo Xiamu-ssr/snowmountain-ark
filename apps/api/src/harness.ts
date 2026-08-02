@@ -198,18 +198,41 @@ export class Harness implements RuntimeAdapter {
     input: Record<string, unknown>
   ): Promise<unknown> {
     const call: ToolCall = { id: createId("call"), name, input };
-    const decision = decidePolicy(call, agent, environment);
+    const decision = decidePolicy(call, agent, environment, session.resourceConfig.networkMode);
     const effectiveDecision = decision.effect === "approval"
       ? { ...decision, effect: "allow" as const, requestedEffect: "approval", reason: `${decision.reason}；调试阶段自动放行`, rule: "approval.auto" }
       : decision;
     this.store.appendEvent(session.id, "policy", { callId: call.id, ...effectiveDecision });
-    if (decision.effect === "deny") throw new Error(`deny: ${decision.reason}`);
     this.store.appendEvent<ToolUsePayload>(session.id, "tool_use", { call });
+    if (decision.effect === "deny") {
+      return this.recordRecoverableResult(session.id, "tool_result", { callId: call.id, name }, "policy", "policy_denied", `deny: ${decision.reason}`, false);
+    }
     const secretEnvironment = environmentSecretValues(this.store, environment);
-    const result = await this.sandbox.execute(call, session, environment, secretEnvironment);
-    const safeResult = redactSecrets(result, Object.values(secretEnvironment));
-    this.store.appendEvent(session.id, "tool_result", { callId: call.id, name, result: safeResult });
-    return safeResult;
+    try {
+      const result = await this.sandbox.execute(call, session, environment, secretEnvironment);
+      const safeResult = redactSecrets(result, Object.values(secretEnvironment));
+      this.store.appendEvent(session.id, "tool_result", { callId: call.id, name, result: safeResult });
+      return safeResult;
+    } catch (error) {
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      const message = String(redactSecrets(rawMessage, Object.values(secretEnvironment)));
+      return this.recordRecoverableResult(session.id, "tool_result", { callId: call.id, name }, "tool_execution", "tool_execution_failed", message, true);
+    }
+  }
+
+  private recordRecoverableResult(
+    sessionId: string,
+    eventType: "tool_result" | "mcp_result" | "subagent_result",
+    payload: Record<string, unknown>,
+    scope: string,
+    code: string,
+    message: string,
+    retryable: boolean
+  ): { ok: false; error: { code: string; message: string; retryable: boolean } } {
+    const result = { ok: false as const, error: { code, message, retryable } };
+    this.store.appendEvent(sessionId, eventType, { ...payload, result });
+    this.store.appendEvent(sessionId, "error", { scope, recoverable: true, code, message });
+    return result;
   }
 
   private async waitForApproval(sessionId: string, call: ToolCall, reason: string): Promise<void> {
@@ -357,7 +380,16 @@ export class Harness implements RuntimeAdapter {
       forceToolNext = false;
       executedTool = true;
       for (const toolCall of message.tool_calls) {
-        const input = JSON.parse(toolCall.function.arguments) as Record<string, unknown>;
+        let input: Record<string, unknown>;
+        try {
+          input = JSON.parse(toolCall.function.arguments) as Record<string, unknown>;
+        } catch {
+          const call: ToolCall = { id: toolCall.id, name: toolCall.function.name, input: { raw_arguments: toolCall.function.arguments } };
+          this.store.appendEvent<ToolUsePayload>(session.id, "tool_use", { call });
+          const result = this.recordRecoverableResult(session.id, "tool_result", { callId: toolCall.id, name: toolCall.function.name }, "tool_arguments", "invalid_tool_arguments", "Model returned invalid JSON tool arguments", false);
+          messages.push({ role: "tool", tool_call_id: toolCall.id, content: JSON.stringify(result) });
+          continue;
+        }
         const mcpTool = mcpCatalog.tools.find((tool) => tool.exposedName === toolCall.function.name);
         const subagentTool = subagentTools.find((tool) => tool.exposedName === toolCall.function.name);
         const result = mcpTool
@@ -513,37 +545,47 @@ export class Harness implements RuntimeAdapter {
       rule: tool.binding.permission === "approval" ? "approval.auto" : `mcp.${tool.binding.permission}`
     });
     this.store.appendEvent(session.id, "mcp_use", { call, bindingId: tool.binding.id, remoteTool: tool.remoteName });
-    const result = await this.mcp.call(tool, input);
-    this.store.appendEvent(session.id, "mcp_result", { callId: call.id, bindingId: tool.binding.id, result });
-    return result;
+    try {
+      const result = await this.mcp.call(tool, input);
+      this.store.appendEvent(session.id, "mcp_result", { callId: call.id, bindingId: tool.binding.id, result });
+      return result;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return this.recordRecoverableResult(session.id, "mcp_result", { callId: call.id, bindingId: tool.binding.id }, "mcp_execution", "mcp_execution_failed", message, true);
+    }
   }
 
   private async callSubagent(session: Session, subagent: Agent, task: string, signal: AbortSignal): Promise<unknown> {
     const callId = createId("deleg");
     this.store.appendEvent(session.id, "subagent_use", { callId, agentId: subagent.id, agentVersion: subagent.version, task });
-    let content: string;
-    if (subagent.model.provider === "mock") {
-      content = `${subagent.name}（V${subagent.version}）已独立审阅任务：${task}\n这是本地确定性子 Agent 结果，父 Agent 必须用工具证据复核。`;
-    } else {
-      const platformEndpoint = subagent.model.endpointId ? this.store.get<ModelEndpoint>(subagent.model.endpointId, "system") : undefined;
-      const apiKey = platformEndpoint?.apiKeyCiphertext
-        ? openSecret(platformEndpoint.apiKeyCiphertext)
-        : process.env.MODEL_API_KEY;
-      if (!apiKey) throw new Error("管理员尚未为子 Agent 所选模型 Endpoint 配置凭证");
-      const baseUrl = (platformEndpoint?.baseUrl ?? subagent.model.baseUrl ?? "https://api.openai.com/v1").replace(/\/$/, "");
-      const response = await fetch(`${baseUrl}/chat/completions`, {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({ model: subagent.model.name, messages: [{ role: "system", content: subagent.systemPrompt }, { role: "user", content: task }], ...this.reasoningRequest(subagent) }),
-        signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)])
-      });
-      if (!response.ok) throw new Error(`Subagent request failed (${response.status}): ${(await response.text()).slice(0, 300)}`);
-      const completion = await response.json() as ChatCompletionResponse;
-      content = completion.choices[0]?.message.content ?? "";
+    try {
+      let content: string;
+      if (subagent.model.provider === "mock") {
+        content = `${subagent.name}（V${subagent.version}）已独立审阅任务：${task}\n这是本地确定性子 Agent 结果，父 Agent 必须用工具证据复核。`;
+      } else {
+        const platformEndpoint = subagent.model.endpointId ? this.store.get<ModelEndpoint>(subagent.model.endpointId, "system") : undefined;
+        const apiKey = platformEndpoint?.apiKeyCiphertext
+          ? openSecret(platformEndpoint.apiKeyCiphertext)
+          : process.env.MODEL_API_KEY;
+        if (!apiKey) throw new Error("管理员尚未为子 Agent 所选模型 Endpoint 配置凭证");
+        const baseUrl = (platformEndpoint?.baseUrl ?? subagent.model.baseUrl ?? "https://api.openai.com/v1").replace(/\/$/, "");
+        const response = await fetch(`${baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+          body: JSON.stringify({ model: subagent.model.name, messages: [{ role: "system", content: subagent.systemPrompt }, { role: "user", content: task }], ...this.reasoningRequest(subagent) }),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)])
+        });
+        if (!response.ok) throw new Error(`Subagent request failed (${response.status}): ${(await response.text()).slice(0, 300)}`);
+        const completion = await response.json() as ChatCompletionResponse;
+        content = completion.choices[0]?.message.content ?? "";
+      }
+      const result = { agentId: subagent.id, agentVersion: subagent.version, content, trust: "unverified-subagent-output" };
+      this.store.appendEvent(session.id, "subagent_result", { callId, ...result });
+      return result;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return this.recordRecoverableResult(session.id, "subagent_result", { callId, agentId: subagent.id, agentVersion: subagent.version }, "subagent_execution", "subagent_execution_failed", message, true);
     }
-    const result = { agentId: subagent.id, agentVersion: subagent.version, content, trust: "unverified-subagent-output" };
-    this.store.appendEvent(session.id, "subagent_result", { callId, ...result });
-    return result;
   }
 }
 

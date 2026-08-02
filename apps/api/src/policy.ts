@@ -1,4 +1,4 @@
-import type { Agent, Environment, PolicyDecision, ToolCall, ToolName } from "@snowmountain/contracts";
+import type { Agent, Environment, PolicyDecision, SessionResourceConfig, ToolCall, ToolName } from "@snowmountain/contracts";
 
 const destructiveShell = [
   /\brm\s+-rf\s+(\/|~|\$HOME)\b/i,
@@ -8,7 +8,12 @@ const destructiveShell = [
   /\b(?:crontab|launchctl|systemctl\s+enable)\b/i
 ];
 
-export function decidePolicy(call: ToolCall, agent: Agent, environment: Environment): PolicyDecision {
+export function decidePolicy(
+  call: ToolCall,
+  agent: Agent,
+  environment: Environment,
+  networkMode: SessionResourceConfig["networkMode"] = "full"
+): PolicyDecision {
   const mode = agent.toolPolicies[call.name as ToolName] ?? "deny";
   if (mode === "deny") return { effect: "deny", reason: `${call.name} is disabled for this agent`, rule: "tool.disabled" };
   if (mode === "approval") return { effect: "approval", reason: `${call.name} requires explicit approval`, rule: "tool.approval" };
@@ -24,11 +29,23 @@ export function decidePolicy(call: ToolCall, agent: Agent, environment: Environm
     }
   }
 
+  if (call.name === "web_search" && networkMode === "deny") {
+    return { effect: "deny", reason: "Session network mode denies outbound access", rule: "network.disabled" };
+  }
+
   if (call.name === "web_fetch") {
     const rawUrl = String(call.input.url ?? "");
     try {
       const url = new URL(rawUrl);
-      if (!environment.networkAllowlist.includes(url.hostname)) {
+      if (networkMode === "deny") {
+        return { effect: "deny", reason: "Session network mode denies outbound access", rule: "network.disabled" };
+      }
+      const allowed = environment.networkAllowlist.length === 0 || environment.networkAllowlist.some((entry) => {
+        const pattern = entry.trim().toLowerCase();
+        const hostname = url.hostname.toLowerCase();
+        return pattern === "*" || pattern === hostname || (pattern.startsWith("*.") && hostname.endsWith(pattern.slice(1)));
+      });
+      if (!allowed) {
         return { effect: "deny", reason: `${url.hostname} is outside the environment capability grant`, rule: "network.egress" };
       }
     } catch {

@@ -9,10 +9,11 @@ metadata:
 intent:
   summary: Tool 代码在 Session 专属执行容器中运行；模型与 MCP 秘密留在控制面，ENV 秘密仅作为显式的临时命令能力进入执行面。
   outcomes:
-    - Session 使用只读 rootfs、受限资源、持久 /workspace 的长生命周期容器。
+    - Shell/Glob/Grep 使用只读 rootfs、受限资源、持久 /workspace 的 Session 长生命周期容器；文件 API 在 Worker 中执行受路径约束的 Workspace 操作。
     - Environment 依赖构建成按修订指纹缓存的镜像；初始化脚本在容器首次创建时执行一次。
     - Worker 没有 Vault 主密钥、模型秘密或 MCP 秘密，不能自行枚举和解密 Credential。
     - Worker 和 Sandbox 只在一次命令调用中接触该 Session 明确引用的 ENV 明文。
+    - Session 容器创建按 Session 串行；Docker 探测超时不得误判为容器不存在，名称冲突必须复用健康容器或安全重建。
   nonGoals:
     - 声称 OCI Container 已提供与 microVM 等价的敌对多租户隔离。
     - 声称当前 Docker bridge 已执行 ENV Credential 的域名 allowlist。
@@ -57,7 +58,7 @@ implementation:
     - deploy/docker-compose.prod.yml
   notes:
     - 当前隔离等级为 Docker/runc：默认 bridge 出网、只读 rootfs、移除 Linux Capability、启用 no-new-privileges，并限制 PID、CPU、内存和运行时间。
-    - networkMode 只控制 Session 命令容器；web_fetch/search 在 Worker，MCP 与模型请求在 API 控制面。
+    - networkMode=deny 同时阻止 Session 命令容器和 Runtime 内置 web_fetch/search；full 模式下空 allowlist 表示不额外缩窄，非空列表支持精确域名和 *.example.com。
     - gVisor、microVM 与域名出口代理仍是可替换的更高隔离执行后端。
 verification:
   tests:
@@ -69,3 +70,4 @@ verification:
     - { id: path-containment, assertion: Session ID 与 Workspace 路径不得逃逸 Workspace 根目录。 }
     - { id: immutable-dependencies, assertion: 依赖按 package manager 生成确定性镜像构建脚本。 }
     - { id: precise-network-scope, assertion: UI 与 Spec 必须说明域名级 CLI 出口限制尚未实现。 }
+    - { id: idempotent-container, assertion: 并发或慢 Docker daemon 下，同一 Session 只能创建或复用一个执行容器。 }

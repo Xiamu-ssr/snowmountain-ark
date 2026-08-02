@@ -13,12 +13,12 @@
   "schema": "spec/schema/snowmountain-spec.schema.json",
   "summary": {
     "specs": 12,
-    "features": 46,
+    "features": 47,
     "statuses": {
       "planned": 7,
       "partial": 8,
       "implemented": 9,
-      "verified": 34,
+      "verified": 35,
       "deprecated": 0
     }
   },
@@ -46,6 +46,7 @@
           "OpenAI-compatible Endpoint 通过同一 Policy 与事件面执行有上限的 Tool 循环。",
           "模型目录声明各模型可用的 reasoning_effort 枚举与默认值，Agent 版本只保存已校验值。",
           "用户显式要求执行 Tool/MCP 时，Runtime 不接受只承诺稍后执行的文本响应。",
+          "Tool、MCP 或 Subagent 的可恢复失败形成结构化结果并返回模型继续推理，而不是把 Session 直接置为 failed。",
           "OpenCode Headless Server/SDK 可作为独立 Runtime Profile 灰度，不引入 DMG/TUI 产品界面。",
           "Agent 保存 Latest 与当前版本；Session 只保存 Agent 引用。"
         ],
@@ -169,6 +170,12 @@
             "evidence": "apps/api/test/harness.test.ts"
           },
           {
+            "id": "recoverable-tool-results",
+            "label": "Policy 与执行异常以结构化 Tool Result 回注模型并继续 Loop",
+            "status": "verified",
+            "evidence": "apps/api/test/harness.test.ts"
+          },
+          {
             "id": "opencode-context-compaction",
             "label": "OpenCode compact 事件映射与持久外部 Session",
             "status": "verified",
@@ -231,11 +238,15 @@
           {
             "id": "explicit-tool-means-tool",
             "assertion": "用户显式要求测试或执行 Tool/MCP 时，最终证据流必须包含真实 Tool/MCP 调用或明确错误。"
+          },
+          {
+            "id": "tool-error-is-observation",
+            "assertion": "单次 Tool/MCP/Subagent 错误是模型可观察结果；只有 Runtime 无法继续时 Session 才进入 failed。"
           }
         ]
       },
       "sourcePath": "spec/contracts/agent-runtime.yaml",
-      "source": "dsl: snowmountain.spec/v1\nkind: component\nmetadata:\n  id: agent.runtime\n  title: Agent 运行时与模型工具循环\n  status: partial\n  owners: [agent-runtime]\n  tags: [harness, model, tools]\nintent:\n  summary: 保持 Session、Tool 与证据契约稳定，同时允许替换模型和 Agent Runtime 实现。\n  outcomes:\n    - 确定性测试无需外部 LLM。\n    - OpenAI-compatible Endpoint 通过同一 Policy 与事件面执行有上限的 Tool 循环。\n    - 模型目录声明各模型可用的 reasoning_effort 枚举与默认值，Agent 版本只保存已校验值。\n    - 用户显式要求执行 Tool/MCP 时，Runtime 不接受只承诺稍后执行的文本响应。\n    - OpenCode Headless Server/SDK 可作为独立 Runtime Profile 灰度，不引入 DMG/TUI 产品界面。\n    - Agent 保存 Latest 与当前版本；Session 只保存 Agent 引用。\n  nonGoals:\n    - 把当前自研 Harness 描述成与 OpenCode 功能等价。\n    - 接入 Claude Runtime。\nknowledge:\n  - docs/notes/anthropic-managed-agents.md\n  - docs/notes/anthropic-auto-mode.md\n  - docs/notes/base-agent-runtime-and-platform-control.md\n  - docs/notes/model-reasoning-effort-adapter.md\nspecRefs: [session.lifecycle, sandbox.boundary, tool.resolution, credential.binding, platform.boundary, mcp.gateway]\ncontract:\n  role: replaceable-agent-runtime-router\n  runtime: snowmountain-harness-plus-opencode-preview\n  adapters:\n    - { id: deterministic-local, label: 不调用 LLM 的本地确定性 Harness }\n    - { id: openai-compatible, label: OpenAI-compatible Chat Completions Tool 循环 }\n    - { id: opencode, label: OpenCode Headless Server/SDK Runtime Preview }\n  ports:\n    - { id: interaction, direction: in, protocol: durable-interaction-job/v1 }\n    - { id: model, direction: out, protocol: openai-chat-completions-compatible }\n    - { id: tools, direction: out, protocol: policy-gated-tool-call/v1 }\n    - { id: evidence, direction: out, protocol: append-only-session-events/v1 }\n  features:\n    - { id: runtime-profile, label: Base Agent Runtime Profile 版本化与 Agent 固定引用, status: verified, evidence: apps/api/test/api.test.ts }\n    - { id: deterministic-mode, label: 确定性无 LLM 验收模式, status: verified, evidence: apps/api/test/api.test.ts }\n    - { id: openai-loop, label: OpenAI-compatible 模型与 Tool 循环, status: implemented, evidence: apps/api/src/harness.ts }\n    - { id: active-version, label: Agent 当前版本切换与 Session 动态解析, status: verified, evidence: apps/api/test/api.test.ts }\n    - { id: sdk-adapter, label: OpenCode Runtime Adapter, status: implemented, evidence: apps/api/src/opencode-runtime.ts }\n    - { id: adapter-manifest, label: Runtime Adapter 能力清单与平台资源所有权协商, status: implemented, evidence: apps/api/src/runtime.ts }\n    - { id: harness-context-compaction, label: Snowmountain Harness 按模型上下文预算自动压缩并记录续聊摘要, status: verified, evidence: apps/api/test/harness.test.ts }\n    - { id: model-reasoning-adapter, label: ZenMux 模型级 reasoning_effort 能力目录、校验与请求透传, status: verified, evidence: apps/api/test/model-catalog.test.ts }\n    - { id: tool-obligation-guard, label: 显式 Tool/MCP 任务若只返回说明文本则强制一次 required Tool 重试, status: verified, evidence: apps/api/test/harness.test.ts }\n    - { id: preserved-reasoning, label: Tool 循环保留 Provider 返回的 reasoning 字段并记录 thinking 事件, status: verified, evidence: apps/api/test/harness.test.ts }\n    - { id: opencode-context-compaction, label: OpenCode compact 事件映射与持久外部 Session, status: verified, evidence: apps/api/test/opencode-runtime.test.ts }\n    - { id: opencode-tool-bridge, label: OpenCode Tool 经方舟 Policy/Vault/Sandbox 桥接, status: planned }\n  limitations:\n    - 生产模型目录只发布 DeepSeek V4 Flash、Claude Opus 4.6 与 Kimi K3；仍需补充 Provider 级限流、重试与费用对账。\n    - OpenCode Preview 默认关闭全部内置 Tool；在方舟 Tool Bridge 完成前不得用 sidecar shell 绕过 Vault 与 Sandbox。\n    - OpenCode Preview 已通过受控 sidecar 开放，但在 Tool Bridge 完成前只承担模型循环与 compact。\nimplementation:\n  code:\n    - apps/api/src/runtime.ts\n    - apps/api/src/harness.ts\n    - apps/api/src/model-catalog.ts\n    - apps/api/src/opencode-runtime.ts\n    - apps/api/src/mcp.ts\n    - apps/api/src/policy.ts\n  notes:\n    - Runtime Adapter 绝不能绕过 Policy、Sandbox、Vault 代理或 Session 事件。\n    - OpenCode 指执行内核的 headless Server/SDK，不是 DMG、TUI 或 Web 客户端。\n    - 成熟桌面 Runtime 不需要先 Fork；先以 Adapter 收编模型循环与 compact。只有缺失 Tool Provider、事件、取消或外部 Session 钩子时，才对上游做窄补丁。\n    - ZenMux 已在 OpenAI-compatible 请求层归一化 reasoning_effort；方舟维护模型能力矩阵，不在小规格控制面额外部署 LiteLLM 代理。\n    - tool_choice=required 只用于纠正用户显式要求执行而模型逃避调用的单次重试，不应强迫普通问答调用工具。\nverification:\n  tests:\n    - apps/api/test/api.test.ts\n    - apps/api/test/harness.test.ts\n    - apps/api/test/model-catalog.test.ts\n    - apps/api/test/opencode-runtime.test.ts\n    - apps/api/test/mcp.test.ts\n  assertions:\n    - { id: stable-evidence, assertion: 确定性路径与外部模型路径必须产生相同的事件契约。 }\n    - { id: replaceable-runtime, assertion: 替换模型 Adapter 不得改变 Session 身份或 Workspace 所有权。 }\n    - { id: base-agent-is-runtime, assertion: Base Agent 选择 Runtime Profile，不得与 LLM 模型或业务子 Agent 混为一谈。 }\n    - { id: platform-owns-durability, assertion: 外部 Runtime 只能保存可重建投影；Session、事件、Workspace 与 Credential 的最终所有权始终属于 Ark。 }\n    - { id: explicit-tool-means-tool, assertion: 用户显式要求测试或执行 Tool/MCP 时，最终证据流必须包含真实 Tool/MCP 调用或明确错误。 }\n"
+      "source": "dsl: snowmountain.spec/v1\nkind: component\nmetadata:\n  id: agent.runtime\n  title: Agent 运行时与模型工具循环\n  status: partial\n  owners: [agent-runtime]\n  tags: [harness, model, tools]\nintent:\n  summary: 保持 Session、Tool 与证据契约稳定，同时允许替换模型和 Agent Runtime 实现。\n  outcomes:\n    - 确定性测试无需外部 LLM。\n    - OpenAI-compatible Endpoint 通过同一 Policy 与事件面执行有上限的 Tool 循环。\n    - 模型目录声明各模型可用的 reasoning_effort 枚举与默认值，Agent 版本只保存已校验值。\n    - 用户显式要求执行 Tool/MCP 时，Runtime 不接受只承诺稍后执行的文本响应。\n    - Tool、MCP 或 Subagent 的可恢复失败形成结构化结果并返回模型继续推理，而不是把 Session 直接置为 failed。\n    - OpenCode Headless Server/SDK 可作为独立 Runtime Profile 灰度，不引入 DMG/TUI 产品界面。\n    - Agent 保存 Latest 与当前版本；Session 只保存 Agent 引用。\n  nonGoals:\n    - 把当前自研 Harness 描述成与 OpenCode 功能等价。\n    - 接入 Claude Runtime。\nknowledge:\n  - docs/notes/anthropic-managed-agents.md\n  - docs/notes/anthropic-auto-mode.md\n  - docs/notes/base-agent-runtime-and-platform-control.md\n  - docs/notes/model-reasoning-effort-adapter.md\nspecRefs: [session.lifecycle, sandbox.boundary, tool.resolution, credential.binding, platform.boundary, mcp.gateway]\ncontract:\n  role: replaceable-agent-runtime-router\n  runtime: snowmountain-harness-plus-opencode-preview\n  adapters:\n    - { id: deterministic-local, label: 不调用 LLM 的本地确定性 Harness }\n    - { id: openai-compatible, label: OpenAI-compatible Chat Completions Tool 循环 }\n    - { id: opencode, label: OpenCode Headless Server/SDK Runtime Preview }\n  ports:\n    - { id: interaction, direction: in, protocol: durable-interaction-job/v1 }\n    - { id: model, direction: out, protocol: openai-chat-completions-compatible }\n    - { id: tools, direction: out, protocol: policy-gated-tool-call/v1 }\n    - { id: evidence, direction: out, protocol: append-only-session-events/v1 }\n  features:\n    - { id: runtime-profile, label: Base Agent Runtime Profile 版本化与 Agent 固定引用, status: verified, evidence: apps/api/test/api.test.ts }\n    - { id: deterministic-mode, label: 确定性无 LLM 验收模式, status: verified, evidence: apps/api/test/api.test.ts }\n    - { id: openai-loop, label: OpenAI-compatible 模型与 Tool 循环, status: implemented, evidence: apps/api/src/harness.ts }\n    - { id: active-version, label: Agent 当前版本切换与 Session 动态解析, status: verified, evidence: apps/api/test/api.test.ts }\n    - { id: sdk-adapter, label: OpenCode Runtime Adapter, status: implemented, evidence: apps/api/src/opencode-runtime.ts }\n    - { id: adapter-manifest, label: Runtime Adapter 能力清单与平台资源所有权协商, status: implemented, evidence: apps/api/src/runtime.ts }\n    - { id: harness-context-compaction, label: Snowmountain Harness 按模型上下文预算自动压缩并记录续聊摘要, status: verified, evidence: apps/api/test/harness.test.ts }\n    - { id: model-reasoning-adapter, label: ZenMux 模型级 reasoning_effort 能力目录、校验与请求透传, status: verified, evidence: apps/api/test/model-catalog.test.ts }\n    - { id: tool-obligation-guard, label: 显式 Tool/MCP 任务若只返回说明文本则强制一次 required Tool 重试, status: verified, evidence: apps/api/test/harness.test.ts }\n    - { id: preserved-reasoning, label: Tool 循环保留 Provider 返回的 reasoning 字段并记录 thinking 事件, status: verified, evidence: apps/api/test/harness.test.ts }\n    - { id: recoverable-tool-results, label: Policy 与执行异常以结构化 Tool Result 回注模型并继续 Loop, status: verified, evidence: apps/api/test/harness.test.ts }\n    - { id: opencode-context-compaction, label: OpenCode compact 事件映射与持久外部 Session, status: verified, evidence: apps/api/test/opencode-runtime.test.ts }\n    - { id: opencode-tool-bridge, label: OpenCode Tool 经方舟 Policy/Vault/Sandbox 桥接, status: planned }\n  limitations:\n    - 生产模型目录只发布 DeepSeek V4 Flash、Claude Opus 4.6 与 Kimi K3；仍需补充 Provider 级限流、重试与费用对账。\n    - OpenCode Preview 默认关闭全部内置 Tool；在方舟 Tool Bridge 完成前不得用 sidecar shell 绕过 Vault 与 Sandbox。\n    - OpenCode Preview 已通过受控 sidecar 开放，但在 Tool Bridge 完成前只承担模型循环与 compact。\nimplementation:\n  code:\n    - apps/api/src/runtime.ts\n    - apps/api/src/harness.ts\n    - apps/api/src/model-catalog.ts\n    - apps/api/src/opencode-runtime.ts\n    - apps/api/src/mcp.ts\n    - apps/api/src/policy.ts\n  notes:\n    - Runtime Adapter 绝不能绕过 Policy、Sandbox、Vault 代理或 Session 事件。\n    - OpenCode 指执行内核的 headless Server/SDK，不是 DMG、TUI 或 Web 客户端。\n    - 成熟桌面 Runtime 不需要先 Fork；先以 Adapter 收编模型循环与 compact。只有缺失 Tool Provider、事件、取消或外部 Session 钩子时，才对上游做窄补丁。\n    - ZenMux 已在 OpenAI-compatible 请求层归一化 reasoning_effort；方舟维护模型能力矩阵，不在小规格控制面额外部署 LiteLLM 代理。\n    - tool_choice=required 只用于纠正用户显式要求执行而模型逃避调用的单次重试，不应强迫普通问答调用工具。\nverification:\n  tests:\n    - apps/api/test/api.test.ts\n    - apps/api/test/harness.test.ts\n    - apps/api/test/model-catalog.test.ts\n    - apps/api/test/opencode-runtime.test.ts\n    - apps/api/test/mcp.test.ts\n  assertions:\n    - { id: stable-evidence, assertion: 确定性路径与外部模型路径必须产生相同的事件契约。 }\n    - { id: replaceable-runtime, assertion: 替换模型 Adapter 不得改变 Session 身份或 Workspace 所有权。 }\n    - { id: base-agent-is-runtime, assertion: Base Agent 选择 Runtime Profile，不得与 LLM 模型或业务子 Agent 混为一谈。 }\n    - { id: platform-owns-durability, assertion: 外部 Runtime 只能保存可重建投影；Session、事件、Workspace 与 Credential 的最终所有权始终属于 Ark。 }\n    - { id: explicit-tool-means-tool, assertion: 用户显式要求测试或执行 Tool/MCP 时，最终证据流必须包含真实 Tool/MCP 调用或明确错误。 }\n    - { id: tool-error-is-observation, assertion: 单次 Tool/MCP/Subagent 错误是模型可观察结果；只有 Runtime 无法继续时 Session 才进入 failed。 }\n"
     },
     {
       "dsl": "snowmountain.spec/v1",
@@ -1363,10 +1374,11 @@
       "intent": {
         "summary": "Tool 代码在 Session 专属执行容器中运行；模型与 MCP 秘密留在控制面，ENV 秘密仅作为显式的临时命令能力进入执行面。",
         "outcomes": [
-          "Session 使用只读 rootfs、受限资源、持久 /workspace 的长生命周期容器。",
+          "Shell/Glob/Grep 使用只读 rootfs、受限资源、持久 /workspace 的 Session 长生命周期容器；文件 API 在 Worker 中执行受路径约束的 Workspace 操作。",
           "Environment 依赖构建成按修订指纹缓存的镜像；初始化脚本在容器首次创建时执行一次。",
           "Worker 没有 Vault 主密钥、模型秘密或 MCP 秘密，不能自行枚举和解密 Credential。",
-          "Worker 和 Sandbox 只在一次命令调用中接触该 Session 明确引用的 ENV 明文。"
+          "Worker 和 Sandbox 只在一次命令调用中接触该 Session 明确引用的 ENV 明文。",
+          "Session 容器创建按 Session 串行；Docker 探测超时不得误判为容器不存在，名称冲突必须复用健康容器或安全重建。"
         ],
         "nonGoals": [
           "声称 OCI Container 已提供与 microVM 等价的敌对多租户隔离。",
@@ -1495,7 +1507,7 @@
         ],
         "notes": [
           "当前隔离等级为 Docker/runc：默认 bridge 出网、只读 rootfs、移除 Linux Capability、启用 no-new-privileges，并限制 PID、CPU、内存和运行时间。",
-          "networkMode 只控制 Session 命令容器；web_fetch/search 在 Worker，MCP 与模型请求在 API 控制面。",
+          "networkMode=deny 同时阻止 Session 命令容器和 Runtime 内置 web_fetch/search；full 模式下空 allowlist 表示不额外缩窄，非空列表支持精确域名和 *.example.com。",
           "gVisor、microVM 与域名出口代理仍是可替换的更高隔离执行后端。"
         ]
       },
@@ -1521,11 +1533,15 @@
           {
             "id": "precise-network-scope",
             "assertion": "UI 与 Spec 必须说明域名级 CLI 出口限制尚未实现。"
+          },
+          {
+            "id": "idempotent-container",
+            "assertion": "并发或慢 Docker daemon 下，同一 Session 只能创建或复用一个执行容器。"
           }
         ]
       },
       "sourcePath": "spec/contracts/sandbox-boundary.yaml",
-      "source": "dsl: snowmountain.spec/v1\nkind: capability-policy\nmetadata:\n  id: sandbox.boundary\n  title: Session Sandbox 与控制面隔离边界\n  status: partial\n  owners: [runtime-security]\n  tags: [sandbox, docker, containment, environment]\nintent:\n  summary: Tool 代码在 Session 专属执行容器中运行；模型与 MCP 秘密留在控制面，ENV 秘密仅作为显式的临时命令能力进入执行面。\n  outcomes:\n    - Session 使用只读 rootfs、受限资源、持久 /workspace 的长生命周期容器。\n    - Environment 依赖构建成按修订指纹缓存的镜像；初始化脚本在容器首次创建时执行一次。\n    - Worker 没有 Vault 主密钥、模型秘密或 MCP 秘密，不能自行枚举和解密 Credential。\n    - Worker 和 Sandbox 只在一次命令调用中接触该 Session 明确引用的 ENV 明文。\n  nonGoals:\n    - 声称 OCI Container 已提供与 microVM 等价的敌对多租户隔离。\n    - 声称当前 Docker bridge 已执行 ENV Credential 的域名 allowlist。\nknowledge:\n  - docs/notes/anthropic-containment.md\n  - docs/notes/runtime-sandbox-memory-decisions.md\nspecRefs: [session.lifecycle, credential.binding, environment.execution]\ncontract:\n  subjects:\n    - { id: api, label: 持有 Vault 主密钥的控制面 }\n    - { id: worker, label: 持有 Docker Socket 的 Sandbox Worker }\n    - { id: sandbox, label: Session 专属执行容器 }\n  resources:\n    - { id: control-plane-secrets, label: 模型与 MCP 秘密 }\n    - { id: env-command-secret, label: 当前命令显式获得的 ENV 明文 }\n    - { id: docker-socket, label: 宿主机 Docker Socket }\n    - { id: session-workspace, label: 单个 Session Workspace }\n    - { id: command-egress, label: Session 容器网络出口 }\n  grants:\n    - { subject: api, resource: control-plane-secrets, access: read }\n    - { subject: api, resource: docker-socket, access: none }\n    - { subject: worker, resource: control-plane-secrets, access: none }\n    - { subject: worker, resource: env-command-secret, access: read }\n    - { subject: worker, resource: docker-socket, access: admin }\n    - { subject: sandbox, resource: session-workspace, access: write }\n    - { subject: sandbox, resource: control-plane-secrets, access: none }\n    - { subject: sandbox, resource: env-command-secret, access: read }\n    - { subject: sandbox, resource: command-egress, access: write }\n  constraints:\n    - id: control-plane-split-privilege\n      type: mutually-exclusive\n      resources: [control-plane-secrets, docker-socket]\n      assertion: 任何主体都不能同时拥有模型/MCP秘密与 Docker Socket。\n    - id: env-command-capability\n      type: requires\n      resources: [env-command-secret, session-workspace]\n      assertion: ENV 明文只能发给已绑定 Environment 快照的 Session 命令，并不得进入容器持久配置。\nimplementation:\n  code:\n    - apps/api/src/sandbox.ts\n    - apps/worker/src/app.ts\n    - deploy/docker-compose.prod.yml\n  notes:\n    - 当前隔离等级为 Docker/runc：默认 bridge 出网、只读 rootfs、移除 Linux Capability、启用 no-new-privileges，并限制 PID、CPU、内存和运行时间。\n    - networkMode 只控制 Session 命令容器；web_fetch/search 在 Worker，MCP 与模型请求在 API 控制面。\n    - gVisor、microVM 与域名出口代理仍是可替换的更高隔离执行后端。\nverification:\n  tests:\n    - apps/worker/test/worker.test.ts\n    - apps/api/test/sandbox.test.ts\n    - apps/api/test/policy.test.ts\n  assertions:\n    - { id: worker-auth, assertion: 未认证的 Worker 请求必须被拒绝。 }\n    - { id: path-containment, assertion: Session ID 与 Workspace 路径不得逃逸 Workspace 根目录。 }\n    - { id: immutable-dependencies, assertion: 依赖按 package manager 生成确定性镜像构建脚本。 }\n    - { id: precise-network-scope, assertion: UI 与 Spec 必须说明域名级 CLI 出口限制尚未实现。 }\n"
+      "source": "dsl: snowmountain.spec/v1\nkind: capability-policy\nmetadata:\n  id: sandbox.boundary\n  title: Session Sandbox 与控制面隔离边界\n  status: partial\n  owners: [runtime-security]\n  tags: [sandbox, docker, containment, environment]\nintent:\n  summary: Tool 代码在 Session 专属执行容器中运行；模型与 MCP 秘密留在控制面，ENV 秘密仅作为显式的临时命令能力进入执行面。\n  outcomes:\n    - Shell/Glob/Grep 使用只读 rootfs、受限资源、持久 /workspace 的 Session 长生命周期容器；文件 API 在 Worker 中执行受路径约束的 Workspace 操作。\n    - Environment 依赖构建成按修订指纹缓存的镜像；初始化脚本在容器首次创建时执行一次。\n    - Worker 没有 Vault 主密钥、模型秘密或 MCP 秘密，不能自行枚举和解密 Credential。\n    - Worker 和 Sandbox 只在一次命令调用中接触该 Session 明确引用的 ENV 明文。\n    - Session 容器创建按 Session 串行；Docker 探测超时不得误判为容器不存在，名称冲突必须复用健康容器或安全重建。\n  nonGoals:\n    - 声称 OCI Container 已提供与 microVM 等价的敌对多租户隔离。\n    - 声称当前 Docker bridge 已执行 ENV Credential 的域名 allowlist。\nknowledge:\n  - docs/notes/anthropic-containment.md\n  - docs/notes/runtime-sandbox-memory-decisions.md\nspecRefs: [session.lifecycle, credential.binding, environment.execution]\ncontract:\n  subjects:\n    - { id: api, label: 持有 Vault 主密钥的控制面 }\n    - { id: worker, label: 持有 Docker Socket 的 Sandbox Worker }\n    - { id: sandbox, label: Session 专属执行容器 }\n  resources:\n    - { id: control-plane-secrets, label: 模型与 MCP 秘密 }\n    - { id: env-command-secret, label: 当前命令显式获得的 ENV 明文 }\n    - { id: docker-socket, label: 宿主机 Docker Socket }\n    - { id: session-workspace, label: 单个 Session Workspace }\n    - { id: command-egress, label: Session 容器网络出口 }\n  grants:\n    - { subject: api, resource: control-plane-secrets, access: read }\n    - { subject: api, resource: docker-socket, access: none }\n    - { subject: worker, resource: control-plane-secrets, access: none }\n    - { subject: worker, resource: env-command-secret, access: read }\n    - { subject: worker, resource: docker-socket, access: admin }\n    - { subject: sandbox, resource: session-workspace, access: write }\n    - { subject: sandbox, resource: control-plane-secrets, access: none }\n    - { subject: sandbox, resource: env-command-secret, access: read }\n    - { subject: sandbox, resource: command-egress, access: write }\n  constraints:\n    - id: control-plane-split-privilege\n      type: mutually-exclusive\n      resources: [control-plane-secrets, docker-socket]\n      assertion: 任何主体都不能同时拥有模型/MCP秘密与 Docker Socket。\n    - id: env-command-capability\n      type: requires\n      resources: [env-command-secret, session-workspace]\n      assertion: ENV 明文只能发给已绑定 Environment 快照的 Session 命令，并不得进入容器持久配置。\nimplementation:\n  code:\n    - apps/api/src/sandbox.ts\n    - apps/worker/src/app.ts\n    - deploy/docker-compose.prod.yml\n  notes:\n    - 当前隔离等级为 Docker/runc：默认 bridge 出网、只读 rootfs、移除 Linux Capability、启用 no-new-privileges，并限制 PID、CPU、内存和运行时间。\n    - networkMode=deny 同时阻止 Session 命令容器和 Runtime 内置 web_fetch/search；full 模式下空 allowlist 表示不额外缩窄，非空列表支持精确域名和 *.example.com。\n    - gVisor、microVM 与域名出口代理仍是可替换的更高隔离执行后端。\nverification:\n  tests:\n    - apps/worker/test/worker.test.ts\n    - apps/api/test/sandbox.test.ts\n    - apps/api/test/policy.test.ts\n  assertions:\n    - { id: worker-auth, assertion: 未认证的 Worker 请求必须被拒绝。 }\n    - { id: path-containment, assertion: Session ID 与 Workspace 路径不得逃逸 Workspace 根目录。 }\n    - { id: immutable-dependencies, assertion: 依赖按 package manager 生成确定性镜像构建脚本。 }\n    - { id: precise-network-scope, assertion: UI 与 Spec 必须说明域名级 CLI 出口限制尚未实现。 }\n    - { id: idempotent-container, assertion: 并发或慢 Docker daemon 下，同一 Session 只能创建或复用一个执行容器。 }\n"
     },
     {
       "dsl": "snowmountain.spec/v1",
@@ -1551,7 +1567,8 @@
           "Session 只保存 agentId；每次 Interaction 解析 Agent 当前版本，历史实际版本写入事件。",
           "Session 创建时保存完整 Environment 快照；Environment 后续修改只影响新 Session。",
           "长对话按 Runtime 上下文预算自动 compact，摘要、覆盖游标和降级状态写入追加事件流。",
-          "控制台以真实 Agent Loop 事件为主视图；选中事件后才在右侧渲染 Markdown 详情。"
+          "控制台以真实 Agent Loop 事件为主视图；选中事件后才在右侧渲染 Markdown 详情。",
+          "产品服务端以 user.message 事件写入 Session，并通过可恢复游标的 SSE 或同步响应消费输出。"
         ],
         "nonGoals": [
           "在没有显式重试的情况下重建被中断的模型或 Tool Call。"
@@ -1559,7 +1576,8 @@
       },
       "knowledge": [
         "docs/notes/anthropic-managed-agents.md",
-        "docs/notes/fable5-sdd-dialogue-reading-notes.md"
+        "docs/notes/fable5-sdd-dialogue-reading-notes.md",
+        "docs/notes/session-data-plane-api.md"
       ],
       "specRefs": [
         "sandbox.boundary",
@@ -1623,6 +1641,12 @@
           },
           {
             "from": "running",
+            "event": "tool_failed_recoverably",
+            "to": "running",
+            "effect": "append_error_tool_result_and_continue_model_loop"
+          },
+          {
+            "from": "running",
             "event": "execution_failed",
             "to": "failed",
             "effect": "persist_error"
@@ -1662,6 +1686,14 @@
           {
             "id": "console-is-event-projection",
             "assertion": "Session 控制台不得从消息臆造聊天轨迹；时间线、Tokens 与详情均投影自追加事件。"
+          },
+          {
+            "id": "product-event-api",
+            "assertion": "产品数据面必须以租户 API Key 鉴权；输入使用 user.message，输出使用带 sequence 的稳定事件信封。"
+          },
+          {
+            "id": "recoverable-tool-error",
+            "assertion": "Policy 拒绝、Sandbox/MCP/Subagent 单次失败必须作为错误结果返回模型，不得直接终止 Session。"
           }
         ]
       },
@@ -1674,7 +1706,8 @@
         ],
         "notes": [
           "当前持久队列与事件存储由 SQLite WAL 实现。",
-          "当前调试模式自动放行 approval policy，不进入 waiting_approval 状态。"
+          "当前调试模式自动放行 approval policy，不进入 waiting_approval 状态。",
+          "产品接入契约见 docs/notes/session-data-plane-api.md；浏览器或 App 不得持有平台 API Key。"
         ]
       },
       "verification": {
@@ -1690,11 +1723,15 @@
           {
             "id": "workspace-restart",
             "assertion": "API 进程重启后，Session 仍能读取同一 Workspace 文件。"
+          },
+          {
+            "id": "data-plane-events",
+            "assertion": "API Key 可提交 user.message，并读取 assistant.message 与游标化事件流。"
           }
         ]
       },
       "sourcePath": "spec/contracts/session-lifecycle.yaml",
-      "source": "dsl: snowmountain.spec/v1\nkind: state-machine\nmetadata:\n  id: session.lifecycle\n  title: Managed Session 持久生命周期\n  status: verified\n  owners: [control-plane]\n  tags: [session, queue, recovery]\nintent:\n  summary: Session 是持久状态与证据，不等于一次模型请求或一个 Sandbox Container 的生命周期。\n  outcomes:\n    - 每个 Session 内 Interaction 串行执行，持久队列跨进程重启恢复。\n    - 被中断的副作用不会在重启后静默重放。\n    - Session 只保存 agentId；每次 Interaction 解析 Agent 当前版本，历史实际版本写入事件。\n    - Session 创建时保存完整 Environment 快照；Environment 后续修改只影响新 Session。\n    - 长对话按 Runtime 上下文预算自动 compact，摘要、覆盖游标和降级状态写入追加事件流。\n    - 控制台以真实 Agent Loop 事件为主视图；选中事件后才在右侧渲染 Markdown 详情。\n  nonGoals:\n    - 在没有显式重试的情况下重建被中断的模型或 Tool Call。\nknowledge:\n  - docs/notes/anthropic-managed-agents.md\n  - docs/notes/fable5-sdd-dialogue-reading-notes.md\nspecRefs: [sandbox.boundary, agent.runtime]\ncontract:\n  initial: idle\n  states:\n    - { id: idle, label: 空闲 }\n    - { id: queued, label: 已排队 }\n    - { id: running, label: 运行中 }\n    - { id: failed, label: 失败 }\n    - { id: stopped, label: 已停止, terminal: true }\n  transitions:\n    - { from: idle, event: interaction_submitted, to: queued, effect: persist_job_and_status_event }\n    - { from: failed, event: explicit_retry, to: queued, effect: persist_new_job }\n    - { from: queued, event: worker_claimed, to: running, effect: append_running_event }\n    - { from: queued, event: user_stop, to: stopped, effect: cancel_queued_job }\n    - { from: running, event: turn_completed, to: idle, effect: append_end_turn }\n    - { from: running, event: execution_failed, to: failed, effect: persist_error }\n    - { from: running, event: user_stop, to: stopped, effect: abort_execution }\n  invariants:\n    - { id: one-active-job, assertion: 同一 Session 同时最多执行一个 Interaction。 }\n    - { id: append-only-evidence, assertion: 每次状态转换都必须写入只追加的 Session 事件。 }\n    - { id: no-silent-replay, assertion: 重启时仍在运行的 Job 必须转为失败，不得自动重放。 }\n    - { id: agent-reference-only, assertion: Session 不固定 Agent Version；当前版本由 Agent 资源统一选择。 }\n    - { id: environment-snapshot, assertion: Session 固定创建时的 Environment 内容，运行时不得混用模板的后续修订。 }\n    - { id: compact-is-session-state, assertion: compact 摘要属于 Session 事件，不得覆盖显式长期 Memory。 }\n    - { id: console-is-event-projection, assertion: Session 控制台不得从消息臆造聊天轨迹；时间线、Tokens 与详情均投影自追加事件。 }\nimplementation:\n  code:\n    - apps/api/src/queue.ts\n    - apps/api/src/db.ts\n    - apps/api/src/harness.ts\n    - apps/web/src/pages/Sessions.tsx\n  notes:\n    - 当前持久队列与事件存储由 SQLite WAL 实现。\n    - 当前调试模式自动放行 approval policy，不进入 waiting_approval 状态。\nverification:\n  tests:\n    - apps/api/test/api.test.ts\n    - apps/api/test/harness.test.ts\n  assertions:\n    - { id: queue-restart, assertion: 启动前已持久化的排队 Interaction 会在重启后继续处理。 }\n    - { id: workspace-restart, assertion: API 进程重启后，Session 仍能读取同一 Workspace 文件。 }\n"
+      "source": "dsl: snowmountain.spec/v1\nkind: state-machine\nmetadata:\n  id: session.lifecycle\n  title: Managed Session 持久生命周期\n  status: verified\n  owners: [control-plane]\n  tags: [session, queue, recovery]\nintent:\n  summary: Session 是持久状态与证据，不等于一次模型请求或一个 Sandbox Container 的生命周期。\n  outcomes:\n    - 每个 Session 内 Interaction 串行执行，持久队列跨进程重启恢复。\n    - 被中断的副作用不会在重启后静默重放。\n    - Session 只保存 agentId；每次 Interaction 解析 Agent 当前版本，历史实际版本写入事件。\n    - Session 创建时保存完整 Environment 快照；Environment 后续修改只影响新 Session。\n    - 长对话按 Runtime 上下文预算自动 compact，摘要、覆盖游标和降级状态写入追加事件流。\n    - 控制台以真实 Agent Loop 事件为主视图；选中事件后才在右侧渲染 Markdown 详情。\n    - 产品服务端以 user.message 事件写入 Session，并通过可恢复游标的 SSE 或同步响应消费输出。\n  nonGoals:\n    - 在没有显式重试的情况下重建被中断的模型或 Tool Call。\nknowledge:\n  - docs/notes/anthropic-managed-agents.md\n  - docs/notes/fable5-sdd-dialogue-reading-notes.md\n  - docs/notes/session-data-plane-api.md\nspecRefs: [sandbox.boundary, agent.runtime]\ncontract:\n  initial: idle\n  states:\n    - { id: idle, label: 空闲 }\n    - { id: queued, label: 已排队 }\n    - { id: running, label: 运行中 }\n    - { id: failed, label: 失败 }\n    - { id: stopped, label: 已停止, terminal: true }\n  transitions:\n    - { from: idle, event: interaction_submitted, to: queued, effect: persist_job_and_status_event }\n    - { from: failed, event: explicit_retry, to: queued, effect: persist_new_job }\n    - { from: queued, event: worker_claimed, to: running, effect: append_running_event }\n    - { from: queued, event: user_stop, to: stopped, effect: cancel_queued_job }\n    - { from: running, event: turn_completed, to: idle, effect: append_end_turn }\n    - { from: running, event: tool_failed_recoverably, to: running, effect: append_error_tool_result_and_continue_model_loop }\n    - { from: running, event: execution_failed, to: failed, effect: persist_error }\n    - { from: running, event: user_stop, to: stopped, effect: abort_execution }\n  invariants:\n    - { id: one-active-job, assertion: 同一 Session 同时最多执行一个 Interaction。 }\n    - { id: append-only-evidence, assertion: 每次状态转换都必须写入只追加的 Session 事件。 }\n    - { id: no-silent-replay, assertion: 重启时仍在运行的 Job 必须转为失败，不得自动重放。 }\n    - { id: agent-reference-only, assertion: Session 不固定 Agent Version；当前版本由 Agent 资源统一选择。 }\n    - { id: environment-snapshot, assertion: Session 固定创建时的 Environment 内容，运行时不得混用模板的后续修订。 }\n    - { id: compact-is-session-state, assertion: compact 摘要属于 Session 事件，不得覆盖显式长期 Memory。 }\n    - { id: console-is-event-projection, assertion: Session 控制台不得从消息臆造聊天轨迹；时间线、Tokens 与详情均投影自追加事件。 }\n    - { id: product-event-api, assertion: 产品数据面必须以租户 API Key 鉴权；输入使用 user.message，输出使用带 sequence 的稳定事件信封。 }\n    - { id: recoverable-tool-error, assertion: Policy 拒绝、Sandbox/MCP/Subagent 单次失败必须作为错误结果返回模型，不得直接终止 Session。 }\nimplementation:\n  code:\n    - apps/api/src/queue.ts\n    - apps/api/src/db.ts\n    - apps/api/src/harness.ts\n    - apps/web/src/pages/Sessions.tsx\n  notes:\n    - 当前持久队列与事件存储由 SQLite WAL 实现。\n    - 当前调试模式自动放行 approval policy，不进入 waiting_approval 状态。\n    - 产品接入契约见 docs/notes/session-data-plane-api.md；浏览器或 App 不得持有平台 API Key。\nverification:\n  tests:\n    - apps/api/test/api.test.ts\n    - apps/api/test/harness.test.ts\n  assertions:\n    - { id: queue-restart, assertion: 启动前已持久化的排队 Interaction 会在重启后继续处理。 }\n    - { id: workspace-restart, assertion: API 进程重启后，Session 仍能读取同一 Workspace 文件。 }\n    - { id: data-plane-events, assertion: API Key 可提交 user.message，并读取 assistant.message 与游标化事件流。 }\n"
     },
     {
       "dsl": "snowmountain.spec/v1",
@@ -1897,6 +1934,13 @@
     {
       "id": "preserved-reasoning",
       "label": "Tool 循环保留 Provider 返回的 reasoning 字段并记录 thinking 事件",
+      "status": "verified",
+      "evidence": "apps/api/test/harness.test.ts",
+      "specId": "agent.runtime"
+    },
+    {
+      "id": "recoverable-tool-results",
+      "label": "Policy 与执行异常以结构化 Tool Result 回注模型并继续 Loop",
       "status": "verified",
       "evidence": "apps/api/test/harness.test.ts",
       "specId": "agent.runtime"

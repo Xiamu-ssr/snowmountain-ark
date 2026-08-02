@@ -15,11 +15,13 @@ intent:
     - Session 创建时保存完整 Environment 快照；Environment 后续修改只影响新 Session。
     - 长对话按 Runtime 上下文预算自动 compact，摘要、覆盖游标和降级状态写入追加事件流。
     - 控制台以真实 Agent Loop 事件为主视图；选中事件后才在右侧渲染 Markdown 详情。
+    - 产品服务端以 user.message 事件写入 Session，并通过可恢复游标的 SSE 或同步响应消费输出。
   nonGoals:
     - 在没有显式重试的情况下重建被中断的模型或 Tool Call。
 knowledge:
   - docs/notes/anthropic-managed-agents.md
   - docs/notes/fable5-sdd-dialogue-reading-notes.md
+  - docs/notes/session-data-plane-api.md
 specRefs: [sandbox.boundary, agent.runtime]
 contract:
   initial: idle
@@ -35,6 +37,7 @@ contract:
     - { from: queued, event: worker_claimed, to: running, effect: append_running_event }
     - { from: queued, event: user_stop, to: stopped, effect: cancel_queued_job }
     - { from: running, event: turn_completed, to: idle, effect: append_end_turn }
+    - { from: running, event: tool_failed_recoverably, to: running, effect: append_error_tool_result_and_continue_model_loop }
     - { from: running, event: execution_failed, to: failed, effect: persist_error }
     - { from: running, event: user_stop, to: stopped, effect: abort_execution }
   invariants:
@@ -45,6 +48,8 @@ contract:
     - { id: environment-snapshot, assertion: Session 固定创建时的 Environment 内容，运行时不得混用模板的后续修订。 }
     - { id: compact-is-session-state, assertion: compact 摘要属于 Session 事件，不得覆盖显式长期 Memory。 }
     - { id: console-is-event-projection, assertion: Session 控制台不得从消息臆造聊天轨迹；时间线、Tokens 与详情均投影自追加事件。 }
+    - { id: product-event-api, assertion: 产品数据面必须以租户 API Key 鉴权；输入使用 user.message，输出使用带 sequence 的稳定事件信封。 }
+    - { id: recoverable-tool-error, assertion: Policy 拒绝、Sandbox/MCP/Subagent 单次失败必须作为错误结果返回模型，不得直接终止 Session。 }
 implementation:
   code:
     - apps/api/src/queue.ts
@@ -54,6 +59,7 @@ implementation:
   notes:
     - 当前持久队列与事件存储由 SQLite WAL 实现。
     - 当前调试模式自动放行 approval policy，不进入 waiting_approval 状态。
+    - 产品接入契约见 docs/notes/session-data-plane-api.md；浏览器或 App 不得持有平台 API Key。
 verification:
   tests:
     - apps/api/test/api.test.ts
@@ -61,3 +67,4 @@ verification:
   assertions:
     - { id: queue-restart, assertion: 启动前已持久化的排队 Interaction 会在重启后继续处理。 }
     - { id: workspace-restart, assertion: API 进程重启后，Session 仍能读取同一 Workspace 文件。 }
+    - { id: data-plane-events, assertion: API Key 可提交 user.message，并读取 assistant.message 与游标化事件流。 }
