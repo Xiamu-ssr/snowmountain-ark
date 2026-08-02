@@ -11,6 +11,8 @@ intent:
   outcomes:
     - 确定性测试无需外部 LLM。
     - OpenAI-compatible Endpoint 通过同一 Policy 与事件面执行有上限的 Tool 循环。
+    - 模型目录声明各模型可用的 reasoning_effort 枚举与默认值，Agent 版本只保存已校验值。
+    - 用户显式要求执行 Tool/MCP 时，Runtime 不接受只承诺稍后执行的文本响应。
     - OpenCode Headless Server/SDK 可作为独立 Runtime Profile 灰度，不引入 DMG/TUI 产品界面。
     - Agent 保存 Latest 与当前版本；Session 只保存 Agent 引用。
   nonGoals:
@@ -20,6 +22,7 @@ knowledge:
   - docs/notes/anthropic-managed-agents.md
   - docs/notes/anthropic-auto-mode.md
   - docs/notes/base-agent-runtime-and-platform-control.md
+  - docs/notes/model-reasoning-effort-adapter.md
 specRefs: [session.lifecycle, sandbox.boundary, tool.resolution, credential.binding, platform.boundary, mcp.gateway]
 contract:
   role: replaceable-agent-runtime-router
@@ -41,16 +44,20 @@ contract:
     - { id: sdk-adapter, label: OpenCode Runtime Adapter, status: implemented, evidence: apps/api/src/opencode-runtime.ts }
     - { id: adapter-manifest, label: Runtime Adapter 能力清单与平台资源所有权协商, status: implemented, evidence: apps/api/src/runtime.ts }
     - { id: harness-context-compaction, label: Snowmountain Harness 按模型上下文预算自动压缩并记录续聊摘要, status: verified, evidence: apps/api/test/harness.test.ts }
+    - { id: model-reasoning-adapter, label: ZenMux 模型级 reasoning_effort 能力目录、校验与请求透传, status: verified, evidence: apps/api/test/model-catalog.test.ts }
+    - { id: tool-obligation-guard, label: 显式 Tool/MCP 任务若只返回说明文本则强制一次 required Tool 重试, status: verified, evidence: apps/api/test/harness.test.ts }
+    - { id: preserved-reasoning, label: Tool 循环保留 Provider 返回的 reasoning 字段并记录 thinking 事件, status: verified, evidence: apps/api/test/harness.test.ts }
     - { id: opencode-context-compaction, label: OpenCode compact 事件映射与持久外部 Session, status: verified, evidence: apps/api/test/opencode-runtime.test.ts }
     - { id: opencode-tool-bridge, label: OpenCode Tool 经方舟 Policy/Vault/Sandbox 桥接, status: planned }
   limitations:
-    - 生产环境已配置 ZenMux OpenAI-compatible Endpoint；仍需补充 Provider 级限流、重试与费用对账。
+    - 生产模型目录只发布 DeepSeek V4 Flash、Claude Opus 4.6 与 Kimi K3；仍需补充 Provider 级限流、重试与费用对账。
     - OpenCode Preview 默认关闭全部内置 Tool；在方舟 Tool Bridge 完成前不得用 sidecar shell 绕过 Vault 与 Sandbox。
     - OpenCode Preview 已通过受控 sidecar 开放，但在 Tool Bridge 完成前只承担模型循环与 compact。
 implementation:
   code:
     - apps/api/src/runtime.ts
     - apps/api/src/harness.ts
+    - apps/api/src/model-catalog.ts
     - apps/api/src/opencode-runtime.ts
     - apps/api/src/mcp.ts
     - apps/api/src/policy.ts
@@ -58,10 +65,13 @@ implementation:
     - Runtime Adapter 绝不能绕过 Policy、Sandbox、Vault 代理或 Session 事件。
     - OpenCode 指执行内核的 headless Server/SDK，不是 DMG、TUI 或 Web 客户端。
     - 成熟桌面 Runtime 不需要先 Fork；先以 Adapter 收编模型循环与 compact。只有缺失 Tool Provider、事件、取消或外部 Session 钩子时，才对上游做窄补丁。
+    - ZenMux 已在 OpenAI-compatible 请求层归一化 reasoning_effort；方舟维护模型能力矩阵，不在小规格控制面额外部署 LiteLLM 代理。
+    - tool_choice=required 只用于纠正用户显式要求执行而模型逃避调用的单次重试，不应强迫普通问答调用工具。
 verification:
   tests:
     - apps/api/test/api.test.ts
     - apps/api/test/harness.test.ts
+    - apps/api/test/model-catalog.test.ts
     - apps/api/test/opencode-runtime.test.ts
     - apps/api/test/mcp.test.ts
   assertions:
@@ -69,3 +79,4 @@ verification:
     - { id: replaceable-runtime, assertion: 替换模型 Adapter 不得改变 Session 身份或 Workspace 所有权。 }
     - { id: base-agent-is-runtime, assertion: Base Agent 选择 Runtime Profile，不得与 LLM 模型或业务子 Agent 混为一谈。 }
     - { id: platform-owns-durability, assertion: 外部 Runtime 只能保存可重建投影；Session、事件、Workspace 与 Credential 的最终所有权始终属于 Ark。 }
+    - { id: explicit-tool-means-tool, assertion: 用户显式要求测试或执行 Tool/MCP 时，最终证据流必须包含真实 Tool/MCP 调用或明确错误。 }

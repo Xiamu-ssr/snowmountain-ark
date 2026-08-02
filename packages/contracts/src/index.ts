@@ -21,6 +21,8 @@ export type ToolName =
 
 export type PermissionMode = "full" | "workspace" | "approval" | "deny";
 
+export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
 export interface BaseResource {
   id: string;
   name: string;
@@ -43,6 +45,7 @@ export interface ModelConfig {
   outputPricePerK?: number | undefined;
   rpm?: number | undefined;
   tpm?: number | undefined;
+  reasoningEffort?: ReasoningEffort | undefined;
 }
 
 export interface McpServerBinding {
@@ -173,6 +176,8 @@ export interface ModelCatalogItem {
   outputPricePerK?: number | undefined;
   rpm?: number | undefined;
   tpm?: number | undefined;
+  reasoningEfforts?: ReasoningEffort[] | undefined;
+  defaultReasoningEffort?: ReasoningEffort | undefined;
   enabled: boolean;
 }
 

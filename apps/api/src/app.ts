@@ -20,6 +20,7 @@ import type {
   ModelCatalogItem,
   ModelEndpoint,
   MonitoringSummary,
+  ReasoningEffort,
   ResourceKind,
   RuntimeProfile,
   Session,
@@ -34,6 +35,7 @@ import { Store } from "./db.js";
 import { Harness } from "./harness.js";
 import { createId } from "./ids.js";
 import { fetchClientCredentialsToken } from "./mcp.js";
+import { modelConfigFromCatalog, reconcileZenMuxCatalog } from "./model-catalog.js";
 import { OpenCodeRuntime } from "./opencode-runtime.js";
 import { InteractionQueue } from "./queue.js";
 import { RuntimeRouter } from "./runtime.js";
@@ -73,6 +75,7 @@ const memoryPathInput = z.string().min(1).max(500).transform(canonicalMemoryPath
 }, "invalid_memory_path");
 
 const toolNames = ["bash", "read", "write", "edit", "glob", "grep", "web_fetch", "web_search"] as const;
+const reasoningEffortValues = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const satisfies readonly ReasoningEffort[];
 
 const modelInput = z.object({
   provider: z.enum(["mock", "openai-compatible"]),
@@ -85,7 +88,8 @@ const modelInput = z.object({
   cachedInputPricePerK: z.number().min(0).optional(),
   outputPricePerK: z.number().min(0).optional(),
   rpm: z.number().int().positive().optional(),
-  tpm: z.number().int().positive().optional()
+  tpm: z.number().int().positive().optional(),
+  reasoningEffort: z.enum(reasoningEffortValues).optional()
 });
 
 const mcpBindingInput = z.object({
@@ -212,7 +216,8 @@ function seedStore(store: Store): void {
       capabilities: ["durable-session", "context-compaction", "provider-agnostic", "tools-disabled-preview"]
     });
   }
-  if (!store.get<ModelEndpoint>("mdl-endpoint-local")) {
+  const zenMuxEndpoint = reconcileZenMuxCatalog(store);
+  if (!zenMuxEndpoint && !store.get<ModelEndpoint>("mdl-endpoint-local")) {
     store.create<ModelEndpoint>("model-endpoint", {
       id: "mdl-endpoint-local",
       kind: "model-endpoint",
@@ -316,24 +321,14 @@ function modelCatalog(store: Store): ModelCatalogItem[] {
 function resolveModelConfig(store: Store, requested: z.infer<typeof modelInput> | undefined): z.infer<typeof modelInput> {
   if (!requested) {
     const fallback = modelCatalog(store)[0];
-    return fallback ? { ...fallback } : { provider: "mock", name: "deterministic-local-harness" };
+    if (!fallback) throw new Error("no_enabled_model");
+    return modelConfigFromCatalog(fallback, fallback.defaultReasoningEffort);
   }
   if (!requested.endpointId) return requested;
   const endpoint = store.get<ModelEndpoint>(requested.endpointId, "system");
   const model = endpoint?.models.find((candidate) => candidate.enabled && (candidate.name === requested.name || candidate.id === requested.name));
   if (!endpoint?.enabled || !model) throw new Error("model_catalog_item_not_found");
-  return {
-    provider: endpoint.provider,
-    name: model.name,
-    endpointId: endpoint.id,
-    displayName: model.displayName,
-    ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
-    ...(model.inputPricePerK !== undefined ? { inputPricePerK: model.inputPricePerK } : {}),
-    ...(model.cachedInputPricePerK !== undefined ? { cachedInputPricePerK: model.cachedInputPricePerK } : {}),
-    ...(model.outputPricePerK !== undefined ? { outputPricePerK: model.outputPricePerK } : {}),
-    ...(model.rpm ? { rpm: model.rpm } : {}),
-    ...(model.tpm ? { tpm: model.tpm } : {})
-  };
+  return modelConfigFromCatalog({ ...model, endpointId: endpoint.id, provider: endpoint.provider }, requested.reasoningEffort);
 }
 
 export async function buildApp(options: AppOptions = {}): Promise<FastifyInstance> {
@@ -565,7 +560,9 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
       name: z.string().min(1), displayName: z.string().min(1), description: z.string().max(1000).optional().default(""),
       modalities: z.array(z.enum(["text", "vision"])).min(1).optional().default(["text"]),
       contextWindow: z.number().int().positive().optional(), inputPricePerK: z.number().min(0).optional(), cachedInputPricePerK: z.number().min(0).optional(), outputPricePerK: z.number().min(0).optional(),
-      rpm: z.number().int().positive().optional(), tpm: z.number().int().positive().optional(), enabled: z.boolean().optional().default(true)
+      rpm: z.number().int().positive().optional(), tpm: z.number().int().positive().optional(),
+      reasoningEfforts: z.array(z.enum(reasoningEffortValues)).optional(), defaultReasoningEffort: z.enum(reasoningEffortValues).optional(),
+      enabled: z.boolean().optional().default(true)
     })).min(1)
   });
   app.get("/v1/admin/model-endpoints", { preHandler: requireAdmin }, async () => ({ items: store.list<ModelEndpoint>("model-endpoint", "system").map(publicEndpoint) }));

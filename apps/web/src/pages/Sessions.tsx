@@ -1,6 +1,6 @@
 import {
   Activity, Bot, Box, Braces, Check, ChevronRight, Clock3, Code2, CornerDownLeft,
-  KeyRound, MessageSquareText, Pause, Play, Plus, Radio, Send, Square,
+  KeyRound, MessageSquareText, Pause, Plus, Radio, Search, Send, Square,
   TerminalSquare, Trash2, Zap
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -90,6 +90,26 @@ function eventSummary(event: SessionEvent): string {
   return payloadContent(event);
 }
 
+function eventDetailMarkdown(event: SessionEvent, mode: "preview" | "debug"): string {
+  if (mode === "debug") return `\`\`\`json\n${JSON.stringify(event.payload, null, 2)}\n\`\`\``;
+  const payload = event.payload as Record<string, unknown>;
+  if (["user", "assistant", "thinking", "error"].includes(event.type)) return payloadContent(event);
+  if (event.type === "tool_use" || event.type === "mcp_use") {
+    const call = payload.call as { name?: string; input?: Record<string, unknown> } | undefined;
+    return `### ${call?.name ?? "Tool call"}\n\n\`\`\`json\n${JSON.stringify(call?.input ?? {}, null, 2)}\n\`\`\``;
+  }
+  if (event.type === "tool_result" || event.type === "mcp_result" || event.type === "subagent_result") {
+    return `### Result\n\n\`\`\`json\n${JSON.stringify(payload.result ?? payload, null, 2)}\n\`\`\``;
+  }
+  if (event.type === "model_request_start" || event.type === "model_request_end") {
+    return `### ${event.type === "model_request_start" ? "Model request" : "Model response"}\n\n- Model: \`${String(payload.model ?? "unknown")}\`\n- Reasoning effort: \`${String(payload.reasoningEffort ?? "model default")}\`\n- Tool choice: \`${String(payload.toolChoice ?? "-")}\`\n- Input / Output: ${Number(payload.inputTokens ?? 0).toLocaleString()} / ${Number(payload.outputTokens ?? 0).toLocaleString()}\n- Reasoning tokens: ${Number(payload.reasoningTokens ?? 0).toLocaleString()}\n- Duration: ${Number(payload.durationMs ?? 0).toLocaleString()} ms`;
+  }
+  if (event.type === "status") return `### Session status\n\n\`${String(payload.status ?? payload.threadStatus ?? "unknown")}\``;
+  if (event.type === "policy") return `### Runtime policy\n\n**${String(payload.rule ?? payload.effect ?? "policy")}**\n\n${String(payload.reason ?? "")}`;
+  if (event.type === "compaction") return `### Context compact\n\n${String(payload.summary ?? "Context was compacted.")}`;
+  return `\`\`\`json\n${JSON.stringify(payload, null, 2)}\n\`\`\``;
+}
+
 const eventIcons: Record<SessionEventType, typeof Activity> = {
   user: MessageSquareText, assistant: Bot, thinking: Activity, tool_use: TerminalSquare,
   tool_result: Braces, policy: Zap, status: Radio, error: Pause,
@@ -108,72 +128,10 @@ function EventItem({ event, selected, mode, onSelect }: { event: SessionEvent; s
   const Icon = eventIcons[event.type];
   const label = mode === "debug" ? event.type : previewLabels[event.type] ?? event.type.replaceAll("_", " ");
   return <button className={`event-item type-${event.type} ${selected ? "selected" : ""}`} onClick={onSelect}>
-    <span className="event-rail"><span><Icon size={14} /></span></span>
-    <span className="event-card"><span className="event-meta"><strong>{label}</strong><time>{new Date(event.createdAt).toLocaleTimeString()}</time></span><span className="event-content">{eventSummary(event)}</span></span>
+    <span className="event-kind"><i><Icon size={13} /></i><strong>{label}</strong></span>
+    <span className="event-content">{eventSummary(event)}</span>
+    <time>{new Date(event.createdAt).toLocaleTimeString()}</time>
   </button>;
-}
-
-interface ConversationTurn {
-  key: string;
-  user?: SessionEvent | undefined;
-  assistant?: SessionEvent | undefined;
-  activities: SessionEvent[];
-}
-
-function conversationTurns(events: SessionEvent[]): ConversationTurn[] {
-  const turns: ConversationTurn[] = [];
-  let current: ConversationTurn | undefined;
-  for (const event of events) {
-    if (event.type === "user") {
-      if (current) turns.push(current);
-      current = { key: event.id, user: event, activities: [] };
-      continue;
-    }
-    if (event.type === "assistant") {
-      if (!current) current = { key: event.id, activities: [] };
-      current.assistant = event;
-      turns.push(current);
-      current = undefined;
-      continue;
-    }
-    if (current) current.activities.push(event);
-  }
-  if (current) turns.push(current);
-  return turns;
-}
-
-function activityName(event: SessionEvent): string {
-  const payload = event.payload as Record<string, unknown>;
-  const call = payload.call as { name?: string } | undefined;
-  if (event.type === "thinking") return "思考";
-  if (event.type === "model_request_start") return "模型请求";
-  if (event.type === "model_request_end") return "模型返回";
-  if (event.type === "tool_use") return call?.name ?? "Tool";
-  if (event.type === "tool_result") return "Tool 结果";
-  if (event.type === "mcp_use") return call?.name ?? "MCP";
-  if (event.type === "mcp_result") return "MCP 结果";
-  if (event.type === "approval_request" || event.type === "approval_result") return "历史审批";
-  if (event.type === "error") return "错误";
-  if (event.type === "status") return String(payload.status ?? "状态");
-  return event.type.replaceAll("_", " ");
-}
-
-function ConversationView({ events, agentName, selectedId, onSelect }: { events: SessionEvent[]; agentName: string; selectedId?: string | undefined; onSelect(event: SessionEvent): void }) {
-  const turns = conversationTurns(events);
-  if (!turns.length) return <EmptyState title="还没有对话" description="在下方输入任务；工具与模型过程会收进每轮对话的运行时间条。" />;
-  return <div className="conversation-stream">{turns.map((turn) => {
-    const significant = turn.activities.filter((event) => !["policy", "model_request_start", "tool_result", "mcp_result"].includes(event.type));
-    const started = turn.user ? Date.parse(turn.user.createdAt) : Date.parse(turn.activities[0]?.createdAt ?? turn.assistant?.createdAt ?? "");
-    const ended = Date.parse(turn.assistant?.createdAt ?? turn.activities.at(-1)?.createdAt ?? turn.user?.createdAt ?? "");
-    const duration = Number.isFinite(started) && Number.isFinite(ended) ? Math.max(0, ended - started) : 0;
-    const modelCalls = turn.activities.filter((event) => event.type === "model_request_end").length;
-    const toolCalls = turn.activities.filter((event) => ["tool_use", "mcp_use", "subagent_use"].includes(event.type)).length;
-    return <section className="conversation-turn" key={turn.key}>
-      {turn.user && <article role="button" tabIndex={0} className={`chat-message user ${selectedId === turn.user.id ? "selected" : ""}`} onClick={() => onSelect(turn.user!)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") onSelect(turn.user!); }}><span className="chat-avatar">你</span><span className="chat-bubble"><span className="chat-meta"><strong>你</strong><time>{new Date(turn.user.createdAt).toLocaleTimeString()}</time></span><span>{payloadContent(turn.user)}</span></span></article>}
-      {turn.activities.length > 0 && <div className="run-progress"><div className="run-progress-head"><span>运行轨迹</span><strong>{modelCalls} 次模型 · {toolCalls} 次工具 · {(duration / 1000).toFixed(1)}s</strong></div><div className="run-progress-track"><span className="run-progress-line" />{significant.map((event) => <button type="button" key={event.id} title={`${activityName(event)} · ${new Date(event.createdAt).toLocaleTimeString()}`} aria-label={`查看 ${activityName(event)}`} className={`${event.type} ${selectedId === event.id ? "selected" : ""}`} onClick={() => onSelect(event)}><i /><small>{activityName(event)}</small></button>)}</div></div>}
-      {turn.assistant ? <article role="button" tabIndex={0} className={`chat-message assistant ${selectedId === turn.assistant.id ? "selected" : ""}`} onClick={() => onSelect(turn.assistant!)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") onSelect(turn.assistant!); }}><span className="chat-avatar"><Bot size={15} /></span><span className="chat-bubble"><span className="chat-meta"><strong>{agentName}</strong><time>{new Date(turn.assistant.createdAt).toLocaleTimeString()}</time></span><span className="chat-markdown"><Suspense fallback={<span>{payloadContent(turn.assistant)}</span>}><MarkdownMessage content={payloadContent(turn.assistant)} /></Suspense></span></span></article> : <div className="chat-pending"><Activity size={14} className="pulse-icon" />Agent 尚未完成这一轮</div>}
-    </section>;
-  })}</div>;
 }
 
 export function SessionDetailPage() {
@@ -183,11 +141,12 @@ export function SessionDetailPage() {
   const [agent, setAgent] = useState<Agent>();
   const [environment, setEnvironment] = useState<Environment>();
   const [events, setEvents] = useState<SessionEvent[]>([]);
-  const [effectiveTools, setEffectiveTools] = useState<{ resolution: string; builtin: Array<{ name: string; description: string; permission: string }>; mcp: Array<{ name: string; permission: string; credentialBinding: string | null; discovery: string }>; subagents: Array<{ agentId: string; version?: number }> }>();
   const [selected, setSelected] = useState<SessionEvent>();
   const [message, setMessage] = useState("");
   const [mode, setMode] = useState<"preview" | "debug">("preview");
-  const [tab, setTab] = useState<"conversation" | "timeline" | "tokens">("conversation");
+  const [tab, setTab] = useState<"timeline" | "tokens">("timeline");
+  const [eventType, setEventType] = useState<"all" | SessionEventType>("all");
+  const [eventSearch, setEventSearch] = useState("");
   const [apiOpen, setApiOpen] = useState(false);
   const [apiKeys, setApiKeys] = useState<ApiKey[]>([]);
   const [error, setError] = useState("");
@@ -200,12 +159,12 @@ export function SessionDetailPage() {
       setSession(current);
       setAgent((previous) => previous?.id === current.agentId ? previous : undefined);
       setEnvironment((previous) => previous?.id === current.environmentId ? previous : undefined);
-      const [agentMeta, currentEnvironment, currentTools] = await Promise.all([
-        api.get<Agent>("agents", current.agentId), api.get<Environment>("environments", current.environmentId), api.effectiveTools(current.id)
+      const [agentMeta, currentEnvironment] = await Promise.all([
+        api.get<Agent>("agents", current.agentId), api.get<Environment>("environments", current.environmentId)
       ]);
       const activeVersion = agentMeta.activeVersion ?? agentMeta.version;
       const activeAgent = activeVersion === agentMeta.version ? agentMeta : await api.agentVersion(agentMeta.id, activeVersion) as Agent;
-      setAgent({ ...activeAgent, activeVersion }); setEnvironment(currentEnvironment); setEffectiveTools(currentTools);
+      setAgent({ ...activeAgent, activeVersion }); setEnvironment(currentEnvironment);
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
   }, [id]);
 
@@ -240,6 +199,10 @@ export function SessionDetailPage() {
     if (container && stickToBottom.current) container.scrollTop = container.scrollHeight;
   }, [events, tab]);
 
+  useEffect(() => {
+    if (!selected && events.length) setSelected(events.at(-1));
+  }, [events, selected]);
+
   const send = async () => {
     if (!message.trim() || ["queued", "running", "waiting_approval"].includes(session?.status ?? "")) return;
     const content = message; setMessage(""); setError("");
@@ -249,7 +212,14 @@ export function SessionDetailPage() {
   const remove = async () => { try { await api.remove("sessions", id); navigate("/sessions"); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); } };
   const openApi = async () => { setApiOpen(true); try { setApiKeys((await api.list<ApiKey>("api-keys")).items); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); } };
 
-  const visibleEvents = useMemo(() => mode === "debug" ? events : events.filter((event) => !["model_request_start", "model_request_end", "policy"].includes(event.type)), [events, mode]);
+  const visibleEvents = useMemo(() => {
+    const source = mode === "debug" ? events : events.filter((event) => !["model_request_start", "model_request_end", "policy"].includes(event.type));
+    const query = eventSearch.trim().toLowerCase();
+    return source.filter((event) => {
+      if (eventType !== "all" && event.type !== eventType) return false;
+      return !query || `${event.type} ${eventSummary(event)} ${JSON.stringify(event.payload)}`.toLowerCase().includes(query);
+    });
+  }, [eventSearch, eventType, events, mode]);
   const tokenEvents = useMemo(() => events.filter((event) => event.type === "model_request_end"), [events]);
   const tokenTotals = useMemo(() => tokenEvents.reduce((totals, event) => {
     const payload = event.payload as Record<string, unknown>;
@@ -267,11 +237,11 @@ export function SessionDetailPage() {
     <header className="session-header"><div className="session-title"><Link to="/sessions">Sessions</Link><ChevronRight size={14} /><div><h1>{session.name}</h1><span>{session.id}</span></div><Status value={session.status} /></div><div className="session-stats"><div><Clock3 size={15} /><span>更新时间<strong>{new Date(session.updatedAt).toLocaleTimeString()}</strong></span></div><div><Bot size={15} /><span>Agent<strong>{agent.name} · 当前 V{agent.activeVersion ?? agent.version}</strong></span></div><div><Box size={15} /><span>Environment<strong>{environment.name}</strong></span></div><div><Code2 size={15} /><span>输入 / 输出<strong>{tokenTotals.input} / {tokenTotals.output}</strong></span></div><button className="button secondary" onClick={() => void openApi()}><KeyRound size={14} />API 接入</button>{busy && <button className="button secondary danger" onClick={() => void stop()}><Square size={13} />停止</button>}<button className="icon-button danger" aria-label="删除 Session" onClick={() => void remove()}><Trash2 size={15} /></button></div></header>
     {error && <ErrorBanner error={error} />}
     <div className="session-workbench">
-      <section className="event-pane"><div className="event-toolbar"><div className="mode-toggle"><button className={mode === "preview" ? "active" : ""} onClick={() => setMode("preview")}>预览模式</button><button className={mode === "debug" ? "active" : ""} onClick={() => setMode("debug")}>调试模式</button></div><div className="event-tabs"><button className={tab === "conversation" ? "active" : ""} onClick={() => setTab("conversation")}>对话</button><button className={tab === "timeline" ? "active" : ""} onClick={() => setTab("timeline")}>运行时间线</button><button className={tab === "tokens" ? "active" : ""} onClick={() => setTab("tokens")}>Tokens</button></div><span className="event-count">{events.length} events</span></div>
-        <div className="event-scroll" ref={eventScrollRef} onScroll={(event) => { const element = event.currentTarget; stickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80; }}>{tab === "conversation" ? <ConversationView events={events} agentName={agent.name} selectedId={selected?.id} onSelect={setSelected} /> : tab === "timeline" ? <div className="compact-timeline">{visibleEvents.map((event) => <EventItem key={event.id} event={event} mode={mode} selected={selected?.id === event.id} onSelect={() => setSelected(event)} />)}</div> : <TokenView events={tokenEvents} />}</div>
+      <section className="event-pane"><div className="event-toolbar"><div className="mode-toggle"><button className={mode === "preview" ? "active" : ""} onClick={() => setMode("preview")}>预览模式</button><button className={mode === "debug" ? "active" : ""} onClick={() => setMode("debug")}>调试模式</button></div><select className="event-filter" aria-label="事件类型" value={eventType} onChange={(event) => setEventType(event.target.value as "all" | SessionEventType)}><option value="all">All events</option>{Object.keys(eventIcons).map((type) => <option key={type} value={type}>{type}</option>)}</select><label className="event-search"><Search size={14} /><input value={eventSearch} onChange={(event) => setEventSearch(event.target.value)} placeholder="搜索事件" /></label><div className="event-tabs"><button className={tab === "timeline" ? "active" : ""} onClick={() => setTab("timeline")}>时间线</button><button className={tab === "tokens" ? "active" : ""} onClick={() => setTab("tokens")}>Tokens</button></div><span className="event-count">{visibleEvents.length} events</span></div>
+        <div className="event-scroll" ref={eventScrollRef} onScroll={(event) => { const element = event.currentTarget; stickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80; }}>{tab === "timeline" ? visibleEvents.length ? <div className="compact-timeline">{visibleEvents.map((event) => <EventItem key={event.id} event={event} mode={mode} selected={selected?.id === event.id} onSelect={() => setSelected(event)} />)}</div> : <EmptyState title="没有匹配事件" description="调整事件类型或搜索条件。" /> : <TokenView events={tokenEvents} />}</div>
         <div className="task-composer"><textarea aria-label="给 Agent 分配一个任务" value={message} disabled={busy} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === "Enter") void send(); }} placeholder={session.status === "running" ? "Agent 正在运行…" : "给 Agent 分配一个任务"} /><button className="composer-command" aria-label="斜杠命令">/</button><button className="send-button" onClick={() => void send()} disabled={!message.trim() || busy}>{busy ? <Activity size={18} className="pulse-icon" /> : <Send size={18} />}</button><small><CornerDownLeft size={12} />⌘ Enter</small></div>
       </section>
-      <aside className="inspector"><div className="inspector-title"><strong>{selected ? "事件详情" : "本 Session 的有效能力"}</strong><span>{selected ? `#${selected.sequence}` : "跟随 Agent 当前版本"}</span></div>{selected ? <><dl><div><dt>Event ID</dt><dd>{selected.id}</dd></div><div><dt>Sequence</dt><dd>#{selected.sequence}</dd></div><div><dt>Type</dt><dd>{selected.type}</dd></div><div><dt>Time</dt><dd>{new Date(selected.createdAt).toLocaleString()}</dd></div></dl><pre>{JSON.stringify(selected.payload, null, 2)}</pre></> : <div className="effective-tools"><Play size={20} /><strong>当前版本 V{agent.activeVersion ?? agent.version}</strong><p>{effectiveTools?.resolution ?? "正在解析 Agent 当前版本…"}</p><h4>内置 Tool · {effectiveTools?.builtin.length ?? 0}</h4>{effectiveTools?.builtin.map((tool) => <span key={tool.name}><code>{tool.name}</code><small>{tool.permission === "approval" ? "调试阶段自动放行" : tool.permission}</small></span>)}<h4>MCP binding · {effectiveTools?.mcp.length ?? 0}</h4>{effectiveTools?.mcp.map((binding) => <span key={binding.name}><code>{binding.name}</code><small>{binding.permission === "approval" ? "自动放行" : binding.permission} · Credential {binding.credentialBinding ?? "无"}</small></span>)}<h4>子 Agent · {effectiveTools?.subagents.length ?? 0}</h4></div>}</aside>
+      <aside className="inspector"><div className="inspector-title"><strong>{selected ? mode === "debug" ? selected.type : previewLabels[selected.type] ?? selected.type.replaceAll("_", " ") : "事件详情"}</strong><span>{selected ? `#${selected.sequence}` : "未选择"}</span></div>{selected ? <><dl><div><dt>开始时间</dt><dd>{new Date(selected.createdAt).toLocaleTimeString()}</dd></div><div><dt>Event ID</dt><dd>{selected.id}</dd></div><div><dt>Sequence</dt><dd>#{selected.sequence}</dd></div><div><dt>Type</dt><dd>{selected.type}</dd></div></dl><div className="event-detail-content"><h3>Content</h3><div className="inspector-markdown"><Suspense fallback={<Loading />}><MarkdownMessage content={eventDetailMarkdown(selected, mode)} /></Suspense></div></div></> : <div className="inspector-empty"><Activity size={24} /><strong>选择一个事件</strong><p>右侧会按 Markdown 渲染完整事件内容。</p></div>}</aside>
     </div>
     <Modal title="快捷 API 接入" open={apiOpen} onClose={() => setApiOpen(false)} footer={<button className="button primary" onClick={() => setApiOpen(false)}>完成</button>}><div className="api-steps"><section><span>STEP 1</span><h3>获取 API Key</h3><p>{apiKeys.length ? `已有 ${apiKeys.length} 个 API Key，可在系统设置中管理。` : "尚无 API Key，请先前往系统设置创建。"}</p>{apiKeys.map((key) => <div className="api-key-row" key={key.id}><KeyRound size={15} /><strong>{key.name}</strong><code>{key.keyPrefix}…</code></div>)}</section><section><span>STEP 2</span><h3>复制示例代码</h3><pre>{curl}</pre><button className="button secondary" onClick={() => void navigator.clipboard.writeText(curl)}>复制 cURL</button></section></div></Modal>
   </div>;

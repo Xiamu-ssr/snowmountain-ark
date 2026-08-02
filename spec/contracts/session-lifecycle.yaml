@@ -14,6 +14,7 @@ intent:
     - Session 只保存 agentId；每次 Interaction 解析 Agent 当前版本，历史实际版本写入事件。
     - Session 创建时保存完整 Environment 快照；Environment 后续修改只影响新 Session。
     - 长对话按 Runtime 上下文预算自动 compact，摘要、覆盖游标和降级状态写入追加事件流。
+    - 控制台以真实 Agent Loop 事件为主视图；选中事件后才在右侧渲染 Markdown 详情。
   nonGoals:
     - 在没有显式重试的情况下重建被中断的模型或 Tool Call。
 knowledge:
@@ -43,11 +44,13 @@ contract:
     - { id: agent-reference-only, assertion: Session 不固定 Agent Version；当前版本由 Agent 资源统一选择。 }
     - { id: environment-snapshot, assertion: Session 固定创建时的 Environment 内容，运行时不得混用模板的后续修订。 }
     - { id: compact-is-session-state, assertion: compact 摘要属于 Session 事件，不得覆盖显式长期 Memory。 }
+    - { id: console-is-event-projection, assertion: Session 控制台不得从消息臆造聊天轨迹；时间线、Tokens 与详情均投影自追加事件。 }
 implementation:
   code:
     - apps/api/src/queue.ts
     - apps/api/src/db.ts
     - apps/api/src/harness.ts
+    - apps/web/src/pages/Sessions.tsx
   notes:
     - 当前持久队列与事件存储由 SQLite WAL 实现。
     - 当前调试模式自动放行 approval policy，不进入 waiting_approval 状态。

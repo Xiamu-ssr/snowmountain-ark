@@ -4,7 +4,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import type { Agent, Credential, MarketEntry, McpServerBinding, ModelCatalogItem, PermissionMode, RuntimeProfile, Session, ToolName } from "@snowmountain/contracts";
+import type { Agent, Credential, MarketEntry, McpServerBinding, ModelCatalogItem, PermissionMode, ReasoningEffort, RuntimeProfile, Session, ToolName } from "@snowmountain/contracts";
 import { defaultToolPolicies } from "@snowmountain/contracts";
 import { api } from "../api";
 import { useAuth } from "../components/Auth";
@@ -52,7 +52,7 @@ export function AgentsPage() {
 type CapabilityTab = "skills" | "tools" | "agents" | "mcps";
 type McpCredentialOption = Exclude<Credential, { credentialType: "environment" }>;
 
-function modelConfig(item: ModelCatalogItem) {
+function modelConfig(item: ModelCatalogItem, reasoningEffort?: ReasoningEffort) {
   return {
     provider: item.provider,
     name: item.name,
@@ -63,9 +63,14 @@ function modelConfig(item: ModelCatalogItem) {
     cachedInputPricePerK: item.cachedInputPricePerK,
     outputPricePerK: item.outputPricePerK,
     rpm: item.rpm,
-    tpm: item.tpm
+    tpm: item.tpm,
+    reasoningEffort: reasoningEffort ?? item.defaultReasoningEffort
   };
 }
+
+const effortLabels: Record<ReasoningEffort, string> = {
+  none: "关闭", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "XHigh", max: "Max"
+};
 
 export function AgentCreatePage() {
   const auth = useAuth();
@@ -75,6 +80,7 @@ export function AgentCreatePage() {
   const [description, setDescription] = useState("");
   const [models, setModels] = useState<ModelCatalogItem[]>([]);
   const [selectedModelId, setSelectedModelId] = useState("");
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>();
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [runtimes, setRuntimes] = useState<RuntimeProfile[]>([]);
   const [selectedRuntimeId, setSelectedRuntimeId] = useState("");
@@ -90,7 +96,7 @@ export function AgentCreatePage() {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   useEffect(() => {
-    void Promise.all([api.modelCatalog(), api.runtimeProfiles()]).then(([modelResult, runtimeResult]) => { setModels(modelResult.items); setSelectedModelId(modelResult.items[0]?.id ?? ""); setRuntimes(runtimeResult.items); setSelectedRuntimeId(runtimeResult.items.find((runtime) => runtime.default)?.id ?? runtimeResult.items[0]?.id ?? ""); }).catch((reason: Error) => setError(reason.message));
+    void Promise.all([api.modelCatalog(), api.runtimeProfiles()]).then(([modelResult, runtimeResult]) => { const first = modelResult.items[0]; setModels(modelResult.items); setSelectedModelId(first?.id ?? ""); setReasoningEffort(first?.defaultReasoningEffort); setRuntimes(runtimeResult.items); setSelectedRuntimeId(runtimeResult.items.find((runtime) => runtime.default)?.id ?? runtimeResult.items[0]?.id ?? ""); }).catch((reason: Error) => setError(reason.message));
     void Promise.all([auth.role === "admin" ? api.market() : Promise.resolve({ items: [] }), api.list<Agent>("agents"), api.list<Credential>("credentials")]).then(([catalog, agents, credentialResult]) => { setMarket(catalog.items); setLocalAgents(agents.items.filter((agent) => agent.subAgentIds.length === 0)); setCredentials(credentialResult.items.filter((credential): credential is McpCredentialOption => credential.credentialType !== "environment")); }).catch((reason: Error) => setError(reason.message));
   }, []);
 
@@ -108,7 +114,7 @@ export function AgentCreatePage() {
       if (!selectedModel) throw new Error("请先选择管理员发布的模型");
       const byType = (type: MarketEntry["type"]) => market.filter((item) => item.type === type && selected.includes(item.id)).map((item) => item.id);
       const agent = await api.create<Agent>("agents", {
-        name, description, systemPrompt, model: modelConfig(selectedModel), baseAgent: selectedRuntimeId,
+        name, description, systemPrompt, model: modelConfig(selectedModel, reasoningEffort), baseAgent: selectedRuntimeId,
         tags: tags.split(",").map((item) => item.trim()).filter(Boolean),
         toolPolicies,
         skillIds: byType("skill"),
@@ -122,6 +128,12 @@ export function AgentCreatePage() {
     } finally { setSaving(false); }
   };
   const selectedModel = models.find((item) => item.id === selectedModelId);
+  const selectModel = (modelId: string) => {
+    const next = models.find((model) => model.id === modelId);
+    setSelectedModelId(modelId);
+    setReasoningEffort(next?.defaultReasoningEffort);
+    setModelPickerOpen(false);
+  };
 
   return <div className="page page-narrow">
     <PageHeader title="创建 Agent" description="能力、权限和模型配置会固化为 Agent Version；Session 只绑定 Agent，并跟随其当前版本。" />
@@ -133,6 +145,7 @@ export function AgentCreatePage() {
 
       <StepTitle number="02" title="模型配置" description="从管理员发布的模型目录中选择；Provider URL 与平台密钥不会暴露给普通用户。" />
       <button type="button" className="model-selection" onClick={() => setModelPickerOpen(true)}><span className="resource-icon blue"><Cpu size={17} /></span><div><strong>{selectedModel?.displayName ?? "请选择模型"}</strong><p>{selectedModel?.description ?? "管理员尚未发布可用模型"}</p><small>{selectedModel ? `${selectedModel.provider} · ${selectedModel.name}` : ""}</small></div><span className="pick-indicator">选择模型</span></button>
+      {selectedModel?.reasoningEfforts?.length ? <label className="reasoning-effort-control"><span><strong>思考强度</strong><small>只显示该模型实际支持的档位；随 Agent Version 固化</small></span><select value={reasoningEffort ?? selectedModel.defaultReasoningEffort} onChange={(event) => setReasoningEffort(event.target.value as ReasoningEffort)}>{selectedModel.reasoningEfforts.map((effort) => <option key={effort} value={effort}>{effortLabels[effort]}{effort === selectedModel.defaultReasoningEffort ? " · 模型默认" : ""}</option>)}</select></label> : null}
 
       <StepTitle number="03" title="System Prompt" />
       <label>System<textarea className="code-textarea" rows={8} maxLength={10_000} value={systemPrompt} onChange={(event) => setSystemPrompt(event.target.value)} /><small className="counter">{systemPrompt.length}/10000</small></label>
@@ -152,7 +165,7 @@ export function AgentCreatePage() {
       <div className="advanced-row"><label>Base Agent <span>运行时 Harness Profile</span><select value={selectedRuntimeId} onChange={(event) => setSelectedRuntimeId(event.target.value)}>{runtimes.map((runtime) => <option value={runtime.id} key={runtime.id}>{runtime.id}{runtime.default ? " · 默认" : ""}</option>)}</select></label><div><span>费用预估</span><strong>{selectedModel?.provider === "mock" ? "本地运行 ¥0.00" : "按模型 Endpoint 计费"}</strong></div><ShieldCheck size={24} /></div>
       <div className="sticky-actions"><button className="button secondary" onClick={() => navigate("/agents")}>取消</button><button className="button primary" onClick={submit} disabled={saving || !selectedModelId || !selectedRuntimeId}>{saving ? "创建中…" : "创建 Agent"}</button></div>
     </section>
-    <ModelPicker open={modelPickerOpen} models={models} selectedId={selectedModelId} onSelect={(id) => { setSelectedModelId(id); setModelPickerOpen(false); }} onClose={() => setModelPickerOpen(false)} />
+    <ModelPicker open={modelPickerOpen} models={models} selectedId={selectedModelId} onSelect={selectModel} onClose={() => setModelPickerOpen(false)} />
   </div>;
 }
 
@@ -171,6 +184,7 @@ export function AgentEditPage() {
   const [tags, setTags] = useState("");
   const [models, setModels] = useState<ModelCatalogItem[]>([]);
   const [selectedModelId, setSelectedModelId] = useState("");
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>();
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [runtimes, setRuntimes] = useState<RuntimeProfile[]>([]);
   const [selectedRuntimeId, setSelectedRuntimeId] = useState("");
@@ -186,7 +200,8 @@ export function AgentEditPage() {
       .then(([current, allAgents, allCredentials, catalog, modelResult, runtimeResult]) => {
         setAgent(current); setAgents(allAgents.items); setCredentials(allCredentials.items.filter((credential): credential is McpCredentialOption => credential.credentialType !== "environment")); setMarket(catalog.items);
         setName(current.name); setDescription(current.description); setSystemPrompt(current.systemPrompt); setTags(current.tags.join(", "));
-        setModels(modelResult.items); setSelectedModelId(modelResult.items.find((model) => model.endpointId === current.model.endpointId && model.name === current.model.name)?.id ?? modelResult.items.find((model) => model.name === current.model.name)?.id ?? "");
+        const selected = modelResult.items.find((model) => model.endpointId === current.model.endpointId && model.name === current.model.name) ?? modelResult.items.find((model) => model.name === current.model.name);
+        setModels(modelResult.items); setSelectedModelId(selected?.id ?? ""); setReasoningEffort(current.model.reasoningEffort ?? selected?.defaultReasoningEffort);
         setRuntimes(runtimeResult.items); setSelectedRuntimeId(current.baseAgent); setToolPolicies(current.toolPolicies);
         const marketIds = new Set(catalog.items.map((item) => item.id));
         setSelectedMarket([...current.skillIds, ...current.mcpIds].filter((value) => marketIds.has(value)));
@@ -208,7 +223,7 @@ export function AgentEditPage() {
       if (!selectedModel) throw new Error("请先选择管理员发布的模型");
       const next = await api.patch<Agent>("agents", id, {
         name, description, systemPrompt, tags: tags.split(",").map((value) => value.trim()).filter(Boolean),
-        model: modelConfig(selectedModel), baseAgent: selectedRuntimeId,
+        model: modelConfig(selectedModel, reasoningEffort), baseAgent: selectedRuntimeId,
         skillIds: auth.role === "admin" ? byType("skill") : agent?.skillIds ?? [], mcpIds: auth.role === "admin" ? byType("mcp") : agent?.mcpIds ?? [], subAgentIds: selectedAgents,
         mcpServers: mcpServers.filter((binding) => binding.name && binding.url), toolPolicies
       });
@@ -220,12 +235,19 @@ export function AgentEditPage() {
   const marketItems = market.filter((item) => item.type === (tab === "skills" ? "skill" : tab === "mcps" ? "mcp" : "cli"));
   const localSubagents = agents.filter((candidate) => candidate.id !== id && candidate.subAgentIds.length === 0);
   const selectedModel = models.find((item) => item.id === selectedModelId);
+  const selectModel = (modelId: string) => {
+    const next = models.find((model) => model.id === modelId);
+    setSelectedModelId(modelId);
+    setReasoningEffort(next?.defaultReasoningEffort);
+    setModelPickerOpen(false);
+  };
   return <div className="page page-narrow">
     <PageHeader title={`编辑 Agent · Latest V${agent?.version ?? ""}`} description="保存会创建新的不可变版本，但不会自动设为当前版本；所有 Session 都跟随 Agent 当前版本。" />
     {error && <ErrorBanner error={error} />}
     <section className="form-panel">
       <StepTitle number="01" title="基础信息" /><div className="form-grid two"><label>名称<input value={name} onChange={(event) => setName(event.target.value)} /></label><label>标签<input value={tags} onChange={(event) => setTags(event.target.value)} /></label></div><label>描述<textarea rows={3} maxLength={300} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
       <StepTitle number="02" title="模型配置" description="模型目录由平台管理员发布；保存版本时只固化模型 ID 与 Endpoint 引用。" /><button type="button" className="model-selection" onClick={() => setModelPickerOpen(true)}><span className="resource-icon blue"><Cpu size={17} /></span><div><strong>{selectedModel?.displayName ?? agent?.model.displayName ?? agent?.model.name ?? "请选择模型"}</strong><p>{selectedModel?.description ?? "当前模型已不在可选目录中，请重新选择。"}</p><small>{selectedModel ? `${selectedModel.provider} · ${selectedModel.name}` : agent?.model.name}</small></div><span className="pick-indicator">更换模型</span></button>
+      {selectedModel?.reasoningEfforts?.length ? <label className="reasoning-effort-control"><span><strong>思考强度</strong><small>只显示该模型实际支持的档位；随 Agent Version 固化</small></span><select value={reasoningEffort ?? selectedModel.defaultReasoningEffort} onChange={(event) => setReasoningEffort(event.target.value as ReasoningEffort)}>{selectedModel.reasoningEfforts.map((effort) => <option key={effort} value={effort}>{effortLabels[effort]}{effort === selectedModel.defaultReasoningEffort ? " · 模型默认" : ""}</option>)}</select></label> : null}
       <StepTitle number="03" title="System Prompt" /><label>System<textarea className="code-textarea" rows={8} maxLength={10_000} value={systemPrompt} onChange={(event) => setSystemPrompt(event.target.value)} /><small className="counter">{systemPrompt.length}/10000</small></label>
       <StepTitle number="04" title="能力扩展" description="Market 条目、组织内子 Agent、内置工具和手动 MCP 在同一版本中固化。" />
       <div className="capability-tabs">{(["skills", "tools", "agents", "mcps"] as CapabilityTab[]).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item === "agents" ? "Multi Agents" : item.toUpperCase()}</button>)}</div>
@@ -236,7 +258,7 @@ export function AgentEditPage() {
       <StepTitle number="05" title="高级参数" /><label>Base Agent <span>可版本化 Harness Profile</span><select value={selectedRuntimeId} onChange={(event) => setSelectedRuntimeId(event.target.value)}>{runtimes.map((runtime) => <option key={runtime.id} value={runtime.id}>{runtime.id}{runtime.default ? " · 默认" : ""}</option>)}</select></label>
       <div className="sticky-actions"><button className="button secondary" onClick={() => navigate(`/agents/${id}`)}>取消</button><button className="button primary" onClick={() => void save()} disabled={saving || !name || !selectedModelId || !selectedRuntimeId}>{saving ? "保存中…" : `保存为 V${(agent?.version ?? 0) + 1}`}</button></div>
     </section>
-    <ModelPicker open={modelPickerOpen} models={models} selectedId={selectedModelId} onSelect={(value) => { setSelectedModelId(value); setModelPickerOpen(false); }} onClose={() => setModelPickerOpen(false)} />
+    <ModelPicker open={modelPickerOpen} models={models} selectedId={selectedModelId} onSelect={selectModel} onClose={() => setModelPickerOpen(false)} />
   </div>;
 }
 
@@ -244,7 +266,7 @@ function ModelPicker({ open, models, selectedId, onSelect, onClose }: { open: bo
   const [pending, setPending] = useState(selectedId);
   useEffect(() => { if (open) setPending(selectedId); }, [open, selectedId]);
   return <Modal title="选择模型" open={open} onClose={onClose} footer={<><button className="button secondary" onClick={onClose}>取消</button><button className="button primary" disabled={!pending} onClick={() => onSelect(pending)}>确定</button></>}>
-    <div className="model-picker-grid"><div className="model-picker-list">{models.map((model) => <button type="button" key={model.id} className={pending === model.id ? "selected" : ""} onClick={() => setPending(model.id)}><span className="resource-icon blue"><Cpu size={17} /></span><div><strong>{model.displayName}</strong><small>{model.name}</small></div></button>)}</div><div className="model-picker-detail">{models.filter((model) => model.id === pending).map((model) => <div key={model.id}><span className="eyebrow">{model.provider}</span><h3>{model.displayName}</h3><p>{model.description}</p><dl className="kv-list"><div><dt>上下文</dt><dd>{model.contextWindow?.toLocaleString() ?? "由 Provider 决定"}</dd></div><div><dt>模态</dt><dd>{model.modalities.join(" · ")}</dd></div><div><dt>计费</dt><dd>{model.provider === "mock" ? "¥0.00" : `输入 ${model.inputPricePerK ?? "-"} / 输出 ${model.outputPricePerK ?? "-"}（每千 Tokens）`}</dd></div></dl></div>)}</div></div>
+    <div className="model-picker-grid"><div className="model-picker-list">{models.map((model) => <button type="button" key={model.id} className={pending === model.id ? "selected" : ""} onClick={() => setPending(model.id)}><span className="resource-icon blue"><Cpu size={17} /></span><div><strong>{model.displayName}</strong><small>{model.name}</small></div></button>)}</div><div className="model-picker-detail">{models.filter((model) => model.id === pending).map((model) => <div key={model.id}><span className="eyebrow">{model.provider}</span><h3>{model.displayName}</h3><p>{model.description}</p><dl className="kv-list"><div><dt>上下文</dt><dd>{model.contextWindow?.toLocaleString() ?? "由 Provider 决定"}</dd></div><div><dt>模态</dt><dd>{model.modalities.join(" · ")}</dd></div><div><dt>思考强度</dt><dd>{model.reasoningEfforts?.map((effort) => effortLabels[effort]).join(" · ") || "模型固定"}</dd></div><div><dt>计费</dt><dd>{model.provider === "mock" ? "¥0.00" : `输入 ${model.inputPricePerK ?? "-"} / 输出 ${model.outputPricePerK ?? "-"}（每千 Tokens）`}</dd></div></dl></div>)}</div></div>
   </Modal>;
 }
 
@@ -331,7 +353,7 @@ export function AgentDetailPage() {
     <div className="detail-tabs">{([["base","基础配置"],["sessions","Sessions 管理"],["model","模型配置"],["monitor","监控"]] as const).map(([value,label]) => <button key={value} onClick={() => setTab(value)} className={tab === value ? "active" : ""}>{label}</button>)}</div>
     {tab === "base" && <div className="detail-grid"><section className="panel detail-panel"><h3>基本信息</h3><dl className="kv-grid"><div><dt>Base Agent</dt><dd>{activeAgent.baseAgent}</dd></div><div><dt>模型</dt><dd>{activeAgent.model.name}</dd></div><div><dt>版本历史</dt><dd>{versions.length} 个版本</dd></div><div><dt>标签</dt><dd>{activeAgent.tags.join(" · ") || "-"}</dd></div></dl><div className="version-history">{versions.map((version) => <span key={version.version} className={version.version === activeVersion ? "active" : ""}>V{version.version}<small>{version.version === activeVersion ? "当前" : version.version === agent.version ? "Latest" : new Date(version.updatedAt).toLocaleString()}</small></span>)}</div></section><section className="panel detail-panel wide"><h3>能力扩展</h3><div className="metric-strip"><div><Sparkles size={17} /><strong>{activeAgent.skillIds.length}</strong><span>Skills</span></div><div><Wrench size={17} /><strong>{activeTools.length}</strong><span>Tools</span></div><div><Bot size={17} /><strong>{activeAgent.subAgentIds.length}</strong><span>Multi Agent</span></div><div><Boxes size={17} /><strong>{activeAgent.mcpIds.length + (activeAgent.mcpServers?.length ?? 0)}</strong><span>MCPs</span></div></div><div className="capability-inventory"><div><strong>Skills</strong><span>{activeAgent.skillIds.join(" · ") || "暂无"}</span></div><div><strong>Multi Agents</strong><span>{activeAgent.subAgentIds.join(" · ") || "暂无"}</span></div><div><strong>MCPs</strong><span>{[...activeAgent.mcpIds, ...(activeAgent.mcpServers ?? []).map((binding) => `${binding.name} (${binding.permission})`)].join(" · ") || "暂无"}</span></div></div><div className="compact-tools">{activeTools.map(([name, mode]) => <div key={name}><code>{name}</code><span>{mode === "approval" ? "自动放行" : mode}</span></div>)}</div></section></div>}
     {tab === "sessions" && <section className="panel">{sessions.length ? <div className="table-wrap"><table><thead><tr><th>Session</th><th>状态</th><th>Agent 当前版本</th><th>Tokens</th><th>更新时间</th></tr></thead><tbody>{sessions.map((session) => <tr key={session.id}><td><Link className="resource-link" to={`/sessions/${session.id}`}><span><strong>{session.name}</strong><small>{session.id}</small></span></Link></td><td><Status value={session.status} /></td><td><span className="version-pill">跟随 V{activeVersion}</span></td><td>{session.inputTokens} / {session.outputTokens}</td><td>{new Date(session.updatedAt).toLocaleString()}</td></tr>)}</tbody></table></div> : <EmptyState title="暂无 Session" description="创建 Session 后会绑定这个 Agent，并自动跟随当前版本。" />}</section>}
-    {tab === "model" && <div className="detail-grid"><section className="panel detail-panel"><h3>模型接入</h3><dl className="kv-list"><div><dt>Provider</dt><dd>{activeAgent.model.provider}</dd></div><div><dt>模型 ID</dt><dd>{activeAgent.model.name}</dd></div><div><dt>Endpoint ID</dt><dd>{activeAgent.model.endpointId ?? "本地 Harness"}</dd></div><div><dt>Provider 配置</dt><dd>由平台管理员托管</dd></div><div><dt>模型限流</dt><dd>RPM {activeAgent.model.rpm?.toLocaleString() ?? "-"} · TPM {activeAgent.model.tpm?.toLocaleString() ?? "-"}</dd></div></dl></section><section className="panel detail-panel"><h3>计费信息</h3><div className="billing-zero"><CircleDollarSign size={25} /><div><strong>{activeAgent.model.provider === "mock" ? "¥0.00" : "由模型提供商结算"}</strong><span>输入 ¥{activeAgent.model.inputPricePerK ?? "-"} / 千 tokens · 缓存 ¥{activeAgent.model.cachedInputPricePerK ?? "-"} · 输出 ¥{activeAgent.model.outputPricePerK ?? "-"}</span></div></div></section></div>}
+    {tab === "model" && <div className="detail-grid"><section className="panel detail-panel"><h3>模型接入</h3><dl className="kv-list"><div><dt>Provider</dt><dd>{activeAgent.model.provider}</dd></div><div><dt>模型 ID</dt><dd>{activeAgent.model.name}</dd></div><div><dt>思考强度</dt><dd>{activeAgent.model.reasoningEffort ? effortLabels[activeAgent.model.reasoningEffort] : "模型默认"}</dd></div><div><dt>Endpoint ID</dt><dd>{activeAgent.model.endpointId ?? "本地 Harness"}</dd></div><div><dt>Provider 配置</dt><dd>由平台管理员托管</dd></div><div><dt>模型限流</dt><dd>RPM {activeAgent.model.rpm?.toLocaleString() ?? "-"} · TPM {activeAgent.model.tpm?.toLocaleString() ?? "-"}</dd></div></dl></section><section className="panel detail-panel"><h3>计费信息</h3><div className="billing-zero"><CircleDollarSign size={25} /><div><strong>{activeAgent.model.provider === "mock" ? "¥0.00" : "由模型提供商结算"}</strong><span>输入 ¥{activeAgent.model.inputPricePerK ?? "-"} / 千 tokens · 缓存 ¥{activeAgent.model.cachedInputPricePerK ?? "-"} · 输出 ¥{activeAgent.model.outputPricePerK ?? "-"}</span></div></div></section></div>}
     {tab === "monitor" && <section className="panel monitor-card"><div><span className="eyebrow">LAST 15 MINUTES</span><h3>Session 运行概况</h3><p>事件、Tokens 和工具延迟可通过 OTLP 导出到 Prometheus、Grafana 或你的观测平台。</p></div><div className="monitor-metrics"><div><strong>{sessions.length}</strong><span>Sessions</span></div><div><strong>{sessions.filter((item) => item.status === "running").length}</strong><span>Running</span></div><div><strong>{sessions.reduce((sum,item) => sum + item.inputTokens + item.outputTokens, 0)}</strong><span>Tokens</span></div></div></section>}
     <Modal title="版本历史" open={versionOpen} onClose={() => setVersionOpen(false)} footer={<button className="button primary" onClick={() => setVersionOpen(false)}>完成</button>}><div className="agent-version-list">{versions.map((version) => <div key={version.version} className={version.version === activeVersion ? "current" : ""}><span className="version-number">V{version.version}</span><div><strong>{version.description || version.name}</strong><small>{new Date(version.updatedAt).toLocaleString()}</small></div><div className="version-labels">{version.version === agent.version && <span className="latest">Latest</span>}{version.version === activeVersion && <span className="current">当前</span>}</div>{version.version !== activeVersion && <button className="button secondary" disabled={activatingVersion !== undefined} onClick={() => void activateVersion(version.version)}>{activatingVersion === version.version ? "切换中…" : "设为当前"}</button>}</div>)}</div></Modal>
   </div>;
